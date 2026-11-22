@@ -1810,10 +1810,7 @@ begin
         Packets[I].Free;
     end;
 
-    Packet:=FBuffer.GetLatestKeyframe;
-    if Packet <> nil then
-      StartSequence:=Packet.SequenceNo
-    else
+    if NOT FBuffer.GetLatestKeyframeSequenceNo(StartSequence) then
       StartSequence:=0;
     FPlaySequenceNo:=StartSequence;
     FPlayBootstrapPending:=False;

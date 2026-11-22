@@ -252,6 +252,9 @@ begin
   FAnalyzer:=TRtmpAnalyzer.Create;
   FBuffer:=TRtmpCircularBuffer.Create(FConfig.BufferMaxPackets, FConfig.BufferMaxBytes,
     FConfig.BufferMaxDurationMS);
+  // Publishers come and go and each numbers its packets from 0; players
+  // resume by sequence number, so the playback buffer numbers packets itself.
+  FBuffer.AssignSequenceNumbers:=True;
   FPlaybackBuffer:=FBuffer;
   FLock:=TCriticalSection.Create;
   FSessionThreads:=TList.Create;

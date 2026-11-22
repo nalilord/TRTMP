@@ -21,6 +21,7 @@ run_test() {
 }
 run_test RtmpServerLifecycleTests base "$@"
 run_test RtmpAmfCleanupTests base "$@"
+run_test RtmpRelaySequenceSmoke base "$@"
 if [[ ! -d "$headers" ]]; then
   echo 'Set FFMPEG_HEADERS_DIR to run the preview callback regression.' >&2
   exit 1

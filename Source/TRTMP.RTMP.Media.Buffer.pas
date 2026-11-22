@@ -34,6 +34,8 @@ type
     FMaxRetainedBytes: UInt64;
     FRetainedBudgetBytes: UInt64;
     FMediaPacketsPushed: UInt64;
+    FAssignSequenceNumbers: Boolean;
+    FNextSequenceNo: UInt64;
     function GetCount: Integer;
     function GetBootstrapSequenceNoLocked(AFallbackSequenceNo: UInt64): UInt64;
     function GetRetainedBytesLocked: UInt64;
@@ -63,6 +65,9 @@ type
     function GetCodecHeadersSnapshotBounded(AMaxPackets: Integer;
       AMaxBytes: UInt64; out ATruncated: Boolean): TRtmpPacketArray;
     function GetLatestKeyframe: TRtmpPacket;
+    // Sequence number of the latest keyframe, read under the lock (the
+    // packet GetLatestKeyframe returns may be replaced at any time).
+    function GetLatestKeyframeSequenceNo(out ASequenceNo: UInt64): Boolean;
     function GetLatestSequenceNo: UInt64;
     procedure GetMediaPacketRange(AMaxAgeMS: UInt64; out AFirstOrdinal, ALastOrdinal: UInt64; ACoherentOnly: Boolean = True);
     function HasAudioTrackConfig(ATrackID: Integer): Boolean;
@@ -84,6 +89,12 @@ type
     property MaxBytes: UInt64 read FMaxBytes write SetMaxBytes;
     property MaxDurationMS: UInt32 read FMaxDurationMS write SetMaxDurationMS;
     property MaxRetainedBytes: UInt64 read FMaxRetainedBytes write SetMaxRetainedBytes;
+    // True: Push replaces each packet's SequenceNo with the buffer's own
+    // counter, strictly increasing for the buffer's lifetime (Clear does not
+    // reset it). A server playback buffer fed by several publisher sessions
+    // in turn needs this, because each session numbers its packets from 0
+    // and readers resume by sequence number.
+    property AssignSequenceNumbers: Boolean read FAssignSequenceNumbers write FAssignSequenceNumbers;
   end;
 
 implementation
@@ -582,6 +593,20 @@ begin
   end;
 end;
 
+function TRtmpCircularBuffer.GetLatestKeyframeSequenceNo(out ASequenceNo: UInt64): Boolean;
+begin
+  FLock.Acquire;
+  try
+    Result:=FLatestKeyframe <> nil;
+    if Result then
+      ASequenceNo:=FLatestKeyframe.SequenceNo
+    else
+      ASequenceNo:=0;
+  finally
+    FLock.Release;
+  end;
+end;
+
 function TRtmpCircularBuffer.GetLatestSequenceNo: UInt64;
 begin
   FLock.Acquire;
@@ -851,6 +876,11 @@ end;
 
 procedure TRtmpCircularBuffer.PushLocked(APacket: TRtmpPacket);
 begin
+  if FAssignSequenceNumbers then
+  begin
+    APacket.SequenceNo:=FNextSequenceNo;
+    Inc(FNextSequenceNo);
+  end;
   APacket.MediaOrdinal:=0;
   if (APacket.MessageType IN [mtAudio, mtVideo]) AND (NOT APacket.HasFlag(pfIsCodecConfig)) then
   begin

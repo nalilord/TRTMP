@@ -62,7 +62,9 @@ type
     property Payload: IRtmpPayload read FPayload;
     property Flags: TRtmpPacketFlags read FFlags;
     property ArrivalTick: TRtmpTick read FArrivalTick;
-    property SequenceNo: UInt64 read FSequenceNo;
+    // Set by the producer, or replaced by a buffer that numbers its own
+    // packets (TRtmpCircularBuffer.AssignSequenceNumbers).
+    property SequenceNo: UInt64 read FSequenceNo write FSequenceNo;
     // Assigned by the owning buffer; zero identifies non-frame messages.
     property MediaOrdinal: UInt64 read FMediaOrdinal write FMediaOrdinal;
   end;
