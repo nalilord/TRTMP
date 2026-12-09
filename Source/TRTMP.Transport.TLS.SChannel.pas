@@ -187,9 +187,11 @@ type
     function GetHandle: PSecHandle;
   end;
 
-  TRtmpSChannelConnection = class(TInterfacedObject, IRtmpConnection)
+  TRtmpSChannelConnection = class(TInterfacedObject, IRtmpConnection,
+    IRtmpInterruptibleConnection)
   private
     FConnection: IRtmpConnection;
+    FInterruptible: IRtmpInterruptibleConnection;
     FContext: TSecHandle;
     FContextValid: Boolean;
     FCredential: ISChannelCredential;
@@ -207,6 +209,7 @@ type
       const AEncryptedInput: TBytes);
     destructor Destroy; override;
     procedure Close;
+    procedure Interrupt;
     function GetConnected: Boolean;
     function GetLocalEndpoint: TRtmpSocketEndpoint;
     function GetRemoteEndpoint: TRtmpSocketEndpoint;
@@ -792,6 +795,7 @@ constructor TRtmpSChannelConnection.Create(
 begin
   inherited Create;
   FConnection:=AConnection;
+  Supports(AConnection, IRtmpInterruptibleConnection, FInterruptible);
   FCredential:=ACredential;
   FContext:=AContext;
   FContextValid:=True;
@@ -829,6 +833,12 @@ function TRtmpSChannelConnection.GetConnected: Boolean;
 begin
   Result:=FContextValid AND (FConnection <> nil) AND
     FConnection.Connected;
+end;
+
+procedure TRtmpSChannelConnection.Interrupt;
+begin
+  if FInterruptible <> nil then
+    FInterruptible.Interrupt;
 end;
 
 function TRtmpSChannelConnection.GetLocalEndpoint: TRtmpSocketEndpoint;

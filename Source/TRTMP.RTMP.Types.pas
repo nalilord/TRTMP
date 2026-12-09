@@ -54,6 +54,8 @@ type
     csError
   );
 
+  TRtmpDrainResult = (drDrained, drTimedOut, drDisconnected, drPacketsDropped);
+
   TRtmpSessionState = (
     ssDisconnected,
     ssConnected,

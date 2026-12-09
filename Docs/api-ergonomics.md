@@ -101,6 +101,32 @@ Client := TRtmpClient.Create(ClientConfig);
 The config constructors do not start sockets or worker threads. Call `Start`
 explicitly after assigning events, transport factories, packet sinks, or buffers.
 
+## Relay shutdown
+
+`TRtmpClient.Stop` cancels the relay immediately. To finish the queued tail
+on an active publish session, call `Client.StopAndDrain(2000)` from the thread
+that manages the client. The timeout is in milliseconds. The client captures
+the current end of its buffer and closes the session after draining through
+that point. Packets appended later are outside the drain.
+
+The return type is `TRtmpDrainResult`.
+
+- `drDrained` means the pending packets were written to the transport. The
+  destination's receipt or processing is outside this guarantee.
+- `drPacketsDropped` means the client sent what it could through the cutoff.
+  At least one pending packet was unavailable or excluded by the reader limits.
+- `drTimedOut` means the deadline expired before the drain completed. Zero
+  gives an active relay no drain time.
+- `drDisconnected` means no active publish session was available, the session
+  failed before the drain completed, or the drain was cancelled. A drain uses
+  the current connection for its entire lifetime.
+
+Keep the attached buffer alive until the call returns. Relay event callbacks
+run on the worker thread and can use `RequestStop`. A custom transport should
+implement `IRtmpInterruptibleConnection` to wake in-flight I/O on cancellation,
+or make its `Close` safe to call concurrently with I/O. The drain deadline
+limits writes. Returning also requires transport cleanup and worker exit.
+
 ## Transport Boundary
 
 `TRtmpServer.TransportFactory` and `TRtmpClient.TransportFactory` accept any

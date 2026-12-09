@@ -44,6 +44,7 @@ type
     FArrivalTick: TRtmpTick;
     FSequenceNo: UInt64;
     FMediaOrdinal: UInt64;
+    FBufferOrdinal: UInt64;
   public
     constructor Create(AMessageType: TRtmpMessageType; ATimestamp,
       ATimestampDelta, AMessageStreamID, AChunkStreamID: UInt32;
@@ -67,6 +68,8 @@ type
     property SequenceNo: UInt64 read FSequenceNo write FSequenceNo;
     // Assigned by the owning buffer; zero identifies non-frame messages.
     property MediaOrdinal: UInt64 read FMediaOrdinal write FMediaOrdinal;
+    // Insertion order in the owning buffer, independent of source numbering.
+    property BufferOrdinal: UInt64 read FBufferOrdinal write FBufferOrdinal;
   end;
 
   TRtmpPacketArray = array of TRtmpPacket;
@@ -121,6 +124,7 @@ begin
     FMessageStreamID, FChunkStreamID, FPayload, FFlags, FSequenceNo,
     FArrivalTick);
   Result.FMediaOrdinal:=FMediaOrdinal;
+  Result.FBufferOrdinal:=FBufferOrdinal;
 end;
 
 function TRtmpPacket.HasFlag(AFlag: TRtmpPacketFlag): Boolean;

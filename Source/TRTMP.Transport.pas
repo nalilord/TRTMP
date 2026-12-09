@@ -44,6 +44,12 @@ type
     property Listening: Boolean read GetListening;
   end;
 
+  // Wakes in-flight I/O without freeing connection or TLS state.
+  IRtmpInterruptibleConnection = interface(IInterface)
+    ['{F4DDA236-3F11-463A-BA11-8D6957CEE7C1}']
+    procedure Interrupt;
+  end;
+
   IRtmpTransportFactory = interface(IInterface)
     ['{FFCA3299-136E-455E-B25F-E75D6E91495E}']
     function CreateClientConnection(const ARemoteEndpoint: TRtmpSocketEndpoint;

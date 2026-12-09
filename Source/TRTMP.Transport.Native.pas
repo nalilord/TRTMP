@@ -8,6 +8,7 @@ unit TRTMP.Transport.Native;
 interface
 
 uses
+  SyncObjs,
   SysUtils,
   TRTMP.Transport;
 
@@ -85,10 +86,11 @@ const
 
 type
   TRtmpNativeConnection = class(TInterfacedObject, IRtmpConnection,
-    IRtmpNativeConnectionAccess)
+    IRtmpNativeConnectionAccess, IRtmpInterruptibleConnection)
   private
     FConnected: Boolean;
     FLocalEndpoint: TRtmpSocketEndpoint;
+    FCloseLock: TCriticalSection;
     FRemoteEndpoint: TRtmpSocketEndpoint;
     FSocket: TRtmpSocketHandle;
   public
@@ -97,6 +99,7 @@ type
     destructor Destroy; override;
 
     procedure Close;
+    procedure Interrupt;
     function GetConnected: Boolean;
     function GetLocalEndpoint: TRtmpSocketEndpoint;
     function GetNativeHandle: NativeUInt;
@@ -477,6 +480,7 @@ constructor TRtmpNativeConnection.Create(ASocket: TRtmpSocketHandle;
   const ALocalEndpoint, ARemoteEndpoint: TRtmpSocketEndpoint);
 begin
   inherited Create;
+  FCloseLock:=TCriticalSection.Create;
   FSocket:=ASocket;
   FLocalEndpoint:=ALocalEndpoint;
   FRemoteEndpoint:=ARemoteEndpoint;
@@ -486,21 +490,44 @@ end;
 destructor TRtmpNativeConnection.Destroy;
 begin
   Close;
+  FCloseLock.Free;
   inherited Destroy;
 end;
 
 procedure TRtmpNativeConnection.Close;
 begin
-  if NOT FConnected then
+  if FCloseLock = nil then
     Exit;
-
-  FConnected:=False;
-  CloseNativeSocket(FSocket);
+  FCloseLock.Acquire;
+  try
+    if NOT FConnected then
+      Exit;
+    FConnected:=False;
+    CloseNativeSocket(FSocket);
+  finally
+    FCloseLock.Release;
+  end;
 end;
 
 function TRtmpNativeConnection.GetConnected: Boolean;
 begin
   Result:=FConnected;
+end;
+
+procedure TRtmpNativeConnection.Interrupt;
+begin
+  FCloseLock.Acquire;
+  try
+    if FSocket = RTMP_INVALID_SOCKET then
+      Exit;
+    {$IFDEF MSWINDOWS}
+    Winapi.Winsock2.shutdown(FSocket, SD_BOTH);
+    {$ELSE}
+    fpshutdown(FSocket, 2);
+    {$ENDIF}
+  finally
+    FCloseLock.Release;
+  end;
 end;
 
 function TRtmpNativeConnection.GetLocalEndpoint: TRtmpSocketEndpoint;
@@ -556,7 +583,7 @@ begin
   {$IFDEF MSWINDOWS}
   Result:=Winapi.Winsock2.send(FSocket, ABuffer, ACount, 0);
   {$ELSE}
-  Result:=fpsend(FSocket, @ABuffer, ACount, 0);
+  Result:=fpsend(FSocket, @ABuffer, ACount, {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
   {$ENDIF}
 
   if Result < 0 then

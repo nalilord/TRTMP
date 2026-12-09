@@ -34,6 +34,7 @@ type
     FMaxRetainedBytes: UInt64;
     FRetainedBudgetBytes: UInt64;
     FMediaPacketsPushed: UInt64;
+    FPacketOrdinal: UInt64;
     FAssignSequenceNumbers: Boolean;
     FNextSequenceNo: UInt64;
     function GetCount: Integer;
@@ -69,6 +70,10 @@ type
     // packet GetLatestKeyframe returns may be replaced at any time).
     function GetLatestKeyframeSequenceNo(out ASequenceNo: UInt64): Boolean;
     function GetLatestSequenceNo: UInt64;
+    function GetDrainStart: UInt64;
+    procedure GetDrainPoint(out APacketOrdinal, AMediaOrdinal: UInt64);
+    function GetDrainSnapshot(AAfter, AThrough: UInt64; AMaxPackets: Integer;
+      AMaxBytes, AMaxAgeMS: UInt64; ARequireCoherence: Boolean): TRtmpPacketArray;
     procedure GetMediaPacketRange(AMaxAgeMS: UInt64; out AFirstOrdinal, ALastOrdinal: UInt64; ACoherentOnly: Boolean = True);
     function HasAudioTrackConfig(ATrackID: Integer): Boolean;
     function HasVideoTrackConfig(ATrackID: Integer): Boolean;
@@ -629,6 +634,71 @@ begin
   end;
 end;
 
+function TRtmpCircularBuffer.GetDrainStart: UInt64;
+begin
+  FLock.Acquire;
+  try
+    Result:=FPacketOrdinal;
+    if FItems.Count > 0 then
+      Result:=TRtmpPacket(FItems[0]).BufferOrdinal - 1;
+    if (FLatestKeyframe <> nil) AND (FLatestKeyframe.BufferOrdinal <= Result) then
+      Result:=FLatestKeyframe.BufferOrdinal - 1;
+  finally
+    FLock.Release;
+  end;
+end;
+
+procedure TRtmpCircularBuffer.GetDrainPoint(out APacketOrdinal, AMediaOrdinal: UInt64);
+begin
+  FLock.Acquire;
+  try
+    APacketOrdinal:=FPacketOrdinal;
+    AMediaOrdinal:=FMediaPacketsPushed;
+  finally
+    FLock.Release;
+  end;
+end;
+
+function TRtmpCircularBuffer.GetDrainSnapshot(AAfter, AThrough: UInt64;
+  AMaxPackets: Integer; AMaxBytes, AMaxAgeMS: UInt64; ARequireCoherence: Boolean): TRtmpPacketArray;
+var
+  Bytes: UInt64;
+  I: Integer;
+  NowTick: UInt64;
+  Packet: TRtmpPacket;
+begin
+  Result:=nil;
+  Bytes:=0;
+  NowTick:=RtmpGetTickCount64;
+  FLock.Acquire;
+  try
+    // A keyframe pinned outside the ring may still be the next usable packet.
+    Packet:=FLatestKeyframe;
+    if (Packet <> nil) AND (Packet.BufferOrdinal > AAfter) AND
+      (Packet.BufferOrdinal <= AThrough) AND
+      ((FItems.Count = 0) OR (Packet.BufferOrdinal < TRtmpPacket(FItems[0]).BufferOrdinal)) AND
+      ((NOT ARequireCoherence) OR
+       ((FItems.Count > 0) AND (TRtmpPacket(FItems[0]).BufferOrdinal = Packet.BufferOrdinal + 1))) AND
+      ((AMaxAgeMS = 0) OR (NowTick - Packet.ArrivalTick <= AMaxAgeMS)) then
+      AppendBoundedClone(Result, Packet, AMaxPackets, AMaxBytes, Bytes);
+
+    for I:=0 to FItems.Count - 1 do
+    begin
+      Packet:=TRtmpPacket(FItems[I]);
+      if Packet.BufferOrdinal > AThrough then
+        Break;
+      if (Packet.BufferOrdinal <= AAfter) OR
+        ((AMaxAgeMS > 0) AND (NowTick - Packet.ArrivalTick > AMaxAgeMS)) OR
+        (UInt64(Packet.PayloadSize) > AMaxBytes) then
+        Continue;
+      if NOT AppendBoundedClone(Result, Packet, AMaxPackets, AMaxBytes, Bytes) then
+        Break;
+    end;
+  finally
+    FLock.Release;
+  end;
+end;
+
 function TRtmpCircularBuffer.GetSinceSequence(ASequenceNo: UInt64): TRtmpPacketArray;
 var
   I: Integer;
@@ -876,6 +946,8 @@ end;
 
 procedure TRtmpCircularBuffer.PushLocked(APacket: TRtmpPacket);
 begin
+  Inc(FPacketOrdinal);
+  APacket.BufferOrdinal:=FPacketOrdinal;
   if FAssignSequenceNumbers then
   begin
     APacket.SequenceNo:=FNextSequenceNo;

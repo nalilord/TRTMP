@@ -44,8 +44,16 @@ type
     FPeerEnhancedCapabilities: UInt32;
     FDeliveryBaseline: UInt64;
     FDeliveryFinalized: Boolean;
+    FDrainRequested: Boolean;
+    FDrainFinished: Boolean;
+    FDrainDeadline: TRtmpTick;
+    FDrainPacketOrdinal: UInt64;
+    FDrainMediaOrdinal: UInt64;
+    FDrainResult: TRtmpDrainResult;
+    FDrainDone: TEvent;
     procedure ChangeState(AState: TRtmpClientState);
-    procedure CloseConnection;
+    function FinishStop(ARelayThread: TThread): TRtmpDrainResult;
+    procedure CompleteDrain(AResult: TRtmpDrainResult);
     function CurrentState: TRtmpClientState;
     function GetState: TRtmpClientState;
     procedure Log(ALevel: TRtmpLogLevel; const ACategory, AMessage: string);
@@ -71,6 +79,7 @@ type
     procedure RequestStop;
     procedure Start;
     procedure Stop;
+    function StopAndDrain(ATimeoutMS: Cardinal): TRtmpDrainResult;
 
     property Config: TRtmpClientConfig read FConfig write FConfig;
     property LogSink: TRtmpLogSink read FLog;
@@ -120,6 +129,10 @@ type
 
   TRtmpClientRelayThread = class(TThread)
   private
+    FConnection: IRtmpConnection;
+    FLastBufferOrdinal: UInt64;
+    FDrainSawGap: Boolean;
+    FBootstrapHeaderOrdinals: array of UInt64;
     FBytesReceived: UInt64;
     FActiveApp: string;
     FActiveStreamKey: string;
@@ -144,6 +157,10 @@ type
     FTimestampStateInitialized: Boolean;
     function BuildPublishInfo(out ATarget: TRtmpTargetInfo): Boolean;
     procedure CloseConnection;
+    procedure DrainBufferedPackets(AReassembler: TRtmpChunkReassembler);
+    function GetDrainRequest(out AThrough: UInt64; out ADeadline: TRtmpTick): Boolean;
+    function WasBootstrapHeader(AOrdinal: UInt64): Boolean;
+    function HasDrainGap(AThrough: UInt64): Boolean;
     function EstablishPublishSession(out ATarget: TRtmpTargetInfo;
       AReassembler: TRtmpChunkReassembler): Boolean;
     function HandleIncomingCommand(const AMessage: TRtmpChunkMessage;
@@ -175,7 +192,8 @@ type
     procedure SendOwnedCommandMessage(AChunkStreamID, AMessageStreamID: UInt32;
       const AValues: array of TObject);
     procedure SendInitialSnapshot;
-    procedure SendPacketNow(const APacket: TRtmpPacket);
+    function SendPacketNow(const APacket: TRtmpPacket; AAdvanceReader: Boolean = False;
+      ADraining: Boolean = False): Boolean;
     procedure SendProtocolDefaults;
     procedure SendRtmpMessage(AChunkStreamID, AMessageStreamID: UInt32;
       AMessageTypeID: Byte; ATimestamp: UInt32; const APayload: TBytes);
@@ -584,7 +602,129 @@ end;
 procedure TRtmpClientRelayThread.CloseConnection;
 begin
   if Assigned(FClient) then
-    FClient.CloseConnection;
+  begin
+    FClient.FLock.Acquire;
+    try
+      // Serialize session loss with a shutdown request racing the worker.
+      if FClient.FDrainRequested then
+      begin
+        FClient.CompleteDrain(drDisconnected);
+        Terminate;
+      end;
+      FClient.FConnection:=nil;
+    finally
+      FClient.FLock.Release;
+    end;
+  end;
+  if FConnection <> nil then
+    FConnection.Close;
+  FConnection:=nil;
+end;
+
+function TRtmpClientRelayThread.GetDrainRequest(out AThrough: UInt64;
+  out ADeadline: TRtmpTick): Boolean;
+begin
+  FClient.FLock.Acquire;
+  try
+    AThrough:=FClient.FDrainPacketOrdinal;
+    ADeadline:=FClient.FDrainDeadline;
+    Result:=FClient.FDrainRequested;
+  finally
+    FClient.FLock.Release;
+  end;
+end;
+
+function TRtmpClientRelayThread.WasBootstrapHeader(AOrdinal: UInt64): Boolean;
+var
+  I: Integer;
+begin
+  for I:=0 to High(FBootstrapHeaderOrdinals) do
+    if FBootstrapHeaderOrdinals[I] = AOrdinal then
+      Exit(True);
+  Result:=False;
+end;
+
+function TRtmpClientRelayThread.HasDrainGap(AThrough: UInt64): Boolean;
+begin
+  if AThrough <= FLastBufferOrdinal then
+    Exit(False);
+  if AThrough - FLastBufferOrdinal > UInt64(Length(FBootstrapHeaderOrdinals)) then
+    Exit(True);
+  while AThrough > FLastBufferOrdinal do
+  begin
+    if NOT WasBootstrapHeader(AThrough) then
+      Exit(True);
+    Dec(AThrough);
+  end;
+  Result:=False;
+end;
+
+procedure TRtmpClientRelayThread.DrainBufferedPackets(AReassembler: TRtmpChunkReassembler);
+var
+  Deadline: TRtmpTick;
+  Through: UInt64;
+  I: Integer;
+  MaxAgeMS, MaxBytes: UInt64;
+  MaxPackets: Integer;
+  Packets: TRtmpPacketArray;
+  Dropped: Boolean;
+  ResponseState: TRtmpClientResponseState;
+begin
+  if NOT GetDrainRequest(Through, Deadline) then
+    Exit;
+
+  MaxPackets:=FClient.Config.ReaderBatchMaxPackets;
+  MaxBytes:=FClient.Config.ReaderBatchMaxBytes;
+  MaxAgeMS:=FClient.Config.ReaderMaxLagMS;
+  if MaxPackets = 0 then
+  begin
+    MaxPackets:=64;
+    MaxBytes:=High(UInt64);
+    MaxAgeMS:=0;
+  end;
+
+  Dropped:=FDrainSawGap;
+  ResponseState:=Default(TRtmpClientResponseState);
+  while (FLastBufferOrdinal < Through) AND (NOT Terminated) do
+  begin
+    if RtmpGetTickCount64 >= Deadline then
+    begin
+      FClient.CompleteDrain(drTimedOut);
+      Exit;
+    end;
+    if (FConnection = nil) OR (NOT FConnection.Connected) then
+      Exit;
+    Packets:=FClient.FBuffer.GetDrainSnapshot(FLastBufferOrdinal, Through,
+      MaxPackets, MaxBytes, MaxAgeMS, FClient.Config.ReaderBatchMaxPackets > 0);
+    try
+      if Length(Packets) = 0 then
+      begin
+        Dropped:=Dropped OR HasDrainGap(Through);
+        Break;
+      end;
+      for I:=0 to High(Packets) do
+      begin
+        Dropped:=Dropped OR HasDrainGap(Packets[I].BufferOrdinal - 1);
+        if WasBootstrapHeader(Packets[I].BufferOrdinal) then
+        begin
+          FLastBufferOrdinal:=Packets[I].BufferOrdinal;
+          Continue;
+        end;
+        if NOT SendPacketNow(Packets[I], True, True) then
+          Exit;
+      end;
+    finally
+      FreePacketArray(Packets);
+    end;
+    if FLastBufferOrdinal < Through then
+      PumpIncomingMessages(AReassembler, 1, ResponseState);
+  end;
+  if Terminated then
+    Exit;
+  if Dropped then
+    FClient.CompleteDrain(drPacketsDropped)
+  else
+    FClient.CompleteDrain(drDrained);
 end;
 
 function TRtmpClientRelayThread.EstablishPublishSession(
@@ -623,7 +763,7 @@ begin
     TlsOptions:=FClient.Config.Tls;
     if TlsOptions.ServerName = '' then
       TlsOptions.ServerName:=ATarget.Endpoint.Address;
-    FClient.FConnection:=TlsTransportFactory.CreateTlsClientConnection(
+    FConnection:=TlsTransportFactory.CreateTlsClientConnection(
       ATarget.Endpoint, TlsOptions, FClient.Config.ConnectTimeoutMS);
     FClient.Log(llInfo, 'client', Format(
       'TLS transport established via %s verifyPeer=%s serverName=%s minimum=%s',
@@ -631,9 +771,17 @@ begin
        BoolToStr(TlsOptions.VerifyPeer, True), TlsOptions.ServerName,
        RtmpTlsVersionName(TlsOptions.MinimumVersion)]));
   end else
-    FClient.FConnection:=FClient.TransportFactory.CreateClientConnection(
+    FConnection:=FClient.TransportFactory.CreateClientConnection(
       ATarget.Endpoint, FClient.Config.ConnectTimeoutMS);
 
+  FClient.FLock.Acquire;
+  try
+    if Terminated then
+      Exit;
+    FClient.FConnection:=FConnection;
+  finally
+    FClient.FLock.Release;
+  end;
   if NOT PerformHandshake then
     Exit;
 
@@ -732,6 +880,8 @@ end;
 
 function TRtmpClientRelayThread.RunStreamingSession: Boolean;
 var
+  DrainDeadline: TRtmpTick;
+  DrainThrough: UInt64;
   FirstAvailable: UInt64;
   I: Integer;
   NeedRecovery: Boolean;
@@ -747,6 +897,9 @@ begin
   FIncomingChunkSize:=128;
   FMessageStreamID:=1;
   FNextSequenceNo:=0;
+  FLastBufferOrdinal:=0;
+  FDrainSawGap:=False;
+  FBootstrapHeaderOrdinals:=nil;
   if (FClient.Config.RequiredAudioTrackID >= 0) AND
     ((FClient.FBuffer = nil) OR
      (NOT FClient.FBuffer.HasAudioTrackConfig(
@@ -761,6 +914,8 @@ begin
     if NOT EstablishPublishSession(Target, Reassembler) then
       Exit(False);
     FCurrentTarget:=Target;
+    if FClient.FBuffer <> nil then
+      FLastBufferOrdinal:=FClient.FBuffer.GetDrainStart;
 
     FClient.ChangeState(csStreaming);
     FClient.Log(llInfo, 'client',
@@ -772,7 +927,7 @@ begin
       FClient.FOnConnected(FClient);
 
     ResponseState:=Default(TRtmpClientResponseState);
-    if FReconnectRequestPending then
+    if FReconnectRequestPending AND (NOT GetDrainRequest(DrainThrough, DrainDeadline)) then
     begin
       ApplyReconnectRequest(Target);
       Exit(True);
@@ -783,7 +938,15 @@ begin
       if FClient.CurrentState <> csStreaming then
         Break;
 
+      if GetDrainRequest(DrainThrough, DrainDeadline) then
+      begin
+        DrainBufferedPackets(Reassembler);
+        Break;
+      end;
       PumpIncomingMessages(Reassembler, 20, ResponseState);
+
+      if GetDrainRequest(DrainThrough, DrainDeadline) then
+        Continue;
 
       if FReconnectRequestPending AND
         (FClient.Config.ReconnectBoundaryTimeoutMS = 0) then
@@ -839,12 +1002,14 @@ begin
           if NOT NeedRecovery then
             for I:=0 to High(Packets) do
             begin
-              if ShouldReconnectBeforePacket(Packets[I]) then
+              if ShouldReconnectBeforePacket(Packets[I]) AND
+                (NOT GetDrainRequest(DrainThrough, DrainDeadline)) then
               begin
                 ApplyReconnectRequest(Target);
                 Break;
               end;
-              SendPacketNow(Packets[I]);
+              if NOT SendPacketNow(Packets[I], True) then
+                Break;
               FNextSequenceNo:=Packets[I].SequenceNo + 1;
             end;
         finally
@@ -857,6 +1022,8 @@ begin
       if FFastReconnect then
         Break;
 
+      if GetDrainRequest(DrainThrough, DrainDeadline) then
+        Continue;
       FClient.AccountUnavailableMedia(False);
       RtmpSleepMS(10);
     end;
@@ -892,7 +1059,8 @@ begin
       end;
     end;
 
-    FClient.AccountUnavailableMedia(False);
+    if NOT Terminated then
+      FClient.AccountUnavailableMedia(False);
     ImmediateReconnect:=FFastReconnect;
     FFastReconnect:=False;
     CloseConnection;
@@ -1416,8 +1584,10 @@ begin
   SetLength(ABytes, ACount);
   while Offset < ACount do
   begin
+    if Terminated then
+      Exit;
     try
-      Received:=FClient.FConnection.Receive(ABytes[Offset], ACount - Offset,
+      Received:=FConnection.Receive(ABytes[Offset], ACount - Offset,
         FClient.Config.ConnectTimeoutMS);
     except
       if Terminated OR (FClient.CurrentState = csStopped) then
@@ -1426,7 +1596,7 @@ begin
     end;
     if Received <= 0 then
     begin
-      if NOT FClient.FConnection.Connected then
+      if NOT FConnection.Connected then
         Exit(False);
       Continue;
     end;
@@ -1443,18 +1613,22 @@ var
 begin
   Result:=False;
   ABytes:=nil;
-  if NOT Assigned(FClient.FConnection) then
+  if NOT Assigned(FConnection) then
     Exit;
 
   try
-    Received:=FClient.FConnection.Receive(Buffer, SizeOf(Buffer), ATimeoutMS);
+    Received:=FConnection.Receive(Buffer, SizeOf(Buffer), ATimeoutMS);
   except
     if Terminated OR (FClient.CurrentState = csStopped) then
       Exit(False);
     raise;
   end;
   if Received <= 0 then
+  begin
+    if (NOT Terminated) AND (NOT FConnection.Connected) then
+      raise ERtmpTransportError.Create('Outbound socket closed by peer');
     Exit;
+  end;
 
   SetLength(ABytes, Received);
   Move(Buffer[0], ABytes[0], Received);
@@ -1472,9 +1646,11 @@ end;
 procedure TRtmpClientRelayThread.SendBuffer(ABuffer: Pointer; ACount: Integer);
 var
   Cursor: PByte;
+  Deadline, NowTick: TRtmpTick;
+  Through: UInt64;
   Offset: Integer;
   Sent: Integer;
-  Timeout: Integer;
+  SendTimeout, Timeout: Integer;
 begin
   if ACount <= 0 then
     Exit;
@@ -1482,14 +1658,25 @@ begin
   if ABuffer = nil then
     raise ERtmpTransportError.Create('Cannot send nil buffer');
 
-  Timeout:=FClient.Config.SendTimeoutMS;
-  if Timeout <= 0 then
-    Timeout:=10000;
+  SendTimeout:=FClient.Config.SendTimeoutMS;
+  if SendTimeout <= 0 then
+    SendTimeout:=10000;
   Cursor:=PByte(ABuffer);
   Offset:=0;
   while Offset < ACount do
   begin
-    Sent:=FClient.FConnection.Send(Cursor^, ACount - Offset, Timeout);
+    if Terminated then
+      raise ERtmpTransportError.Create('Outbound socket send cancelled');
+    Timeout:=SendTimeout;
+    if GetDrainRequest(Through, Deadline) then
+    begin
+      NowTick:=RtmpGetTickCount64;
+      if NowTick >= Deadline then
+        raise ERtmpTransportError.Create('Drain deadline expired');
+      if Deadline - NowTick < UInt64(Timeout) then
+        Timeout:=Integer(Deadline - NowTick);
+    end;
+    Sent:=FConnection.Send(Cursor^, ACount - Offset, Timeout);
     if Sent <= 0 then
       raise ERtmpTransportError.Create('Outbound socket send timed out or failed');
     Inc(Cursor, Sent);
@@ -1548,9 +1735,12 @@ begin
   try
     if HeadersTruncated then
       raise Exception.Create('Codec header snapshot exceeds reader limits');
+    SetLength(FBootstrapHeaderOrdinals, Length(Headers));
     for I:=0 to High(Headers) do
     begin
-      SendPacketNow(Headers[I]);
+      if NOT SendPacketNow(Headers[I]) then
+        Exit;
+      FBootstrapHeaderOrdinals[I]:=Headers[I].BufferOrdinal;
       if Headers[I].SequenceNo >= FNextSequenceNo then
         FNextSequenceNo:=Headers[I].SequenceNo + 1;
     end;
@@ -1585,7 +1775,8 @@ begin
     begin
       if Packets[I].SequenceNo < FNextSequenceNo then
         Continue;
-      SendPacketNow(Packets[I]);
+      if NOT SendPacketNow(Packets[I], True) then
+        Exit;
       FNextSequenceNo:=Packets[I].SequenceNo + 1;
     end;
   finally
@@ -1599,13 +1790,24 @@ begin
   end;
 end;
 
-procedure TRtmpClientRelayThread.SendPacketNow(const APacket: TRtmpPacket);
+function TRtmpClientRelayThread.SendPacketNow(const APacket: TRtmpPacket;
+  AAdvanceReader: Boolean; ADraining: Boolean): Boolean;
 var
   ChunkStreamID: UInt32;
+  Deadline: TRtmpTick;
+  Through: UInt64;
   OutTimestamp: UInt32;
 begin
-  if APacket = nil then
+  Result:=False;
+  if Terminated OR (APacket = nil) then
     Exit;
+  if GetDrainRequest(Through, Deadline) then
+  begin
+    if APacket.BufferOrdinal > Through then
+      Exit;
+    if AAdvanceReader AND (NOT ADraining) then
+      Exit;
+  end;
 
   case APacket.MessageType of
     mtAudio:
@@ -1615,16 +1817,29 @@ begin
     mtDataAMF0, mtDataAMF3:
       ChunkStreamID:=5;
   else
-    Exit;
+    ChunkStreamID:=0;
   end;
 
-  OutTimestamp:=MapPacketTimestamp(APacket);
-  SendRtmpMessage(ChunkStreamID, FMessageStreamID,
-    RtmpMessageTypeID(APacket.MessageType), OutTimestamp,
-    APacket.Payload.Bytes);
-  FClient.NoteSentPacket(APacket);
+  OutTimestamp:=0;
+  if ChunkStreamID <> 0 then
+  begin
+    OutTimestamp:=MapPacketTimestamp(APacket);
+    SendRtmpMessage(ChunkStreamID, FMessageStreamID,
+      RtmpMessageTypeID(APacket.MessageType), OutTimestamp,
+      APacket.Payload.Bytes);
+    FClient.NoteSentPacket(APacket);
+  end;
+  if AAdvanceReader AND (APacket.BufferOrdinal > FLastBufferOrdinal) then
+  begin
+    // A normal batch can already be in flight when the caller captures the cutoff.
+    if (NOT ADraining) AND (APacket.BufferOrdinal > FLastBufferOrdinal + 1) AND
+      GetDrainRequest(Through, Deadline) then
+      FDrainSawGap:=FDrainSawGap OR HasDrainGap(APacket.BufferOrdinal - 1);
+    FLastBufferOrdinal:=APacket.BufferOrdinal;
+  end;
+  Result:=True;
 
-  if APacket.HasFlag(pfIsCodecConfig) OR APacket.HasFlag(pfIsKeyframe) then
+  if (ChunkStreamID <> 0) AND (APacket.HasFlag(pfIsCodecConfig) OR APacket.HasFlag(pfIsKeyframe)) then
     FClient.Log(llInfo, 'client',
       Format('Relay packet seq=%d type=%d inTs=%d outTs=%d size=%d keyframe=%s config=%s',
         [APacket.SequenceNo, Ord(APacket.MessageType), APacket.Timestamp,
@@ -1815,7 +2030,9 @@ end;
 
 destructor TRtmpClient.Destroy;
 begin
-  Stop;
+  if FLog <> nil then
+    Stop;
+  FDrainDone.Free;
   FLock.Free;
   FLog.Free;
   inherited Destroy;
@@ -1841,18 +2058,6 @@ begin
   FLock.Acquire;
   try
     FState:=AState;
-  finally
-    FLock.Release;
-  end;
-end;
-
-procedure TRtmpClient.CloseConnection;
-begin
-  FLock.Acquire;
-  try
-    if FConnection <> nil then
-      FConnection.Close;
-    FConnection:=nil;
   finally
     FLock.Release;
   end;
@@ -1940,6 +2145,8 @@ begin
     ThroughOrdinal:=LastOrdinal;
   FLock.Acquire;
   try
+    if FDrainRequested AND (ThroughOrdinal > FDrainMediaOrdinal) then
+      ThroughOrdinal:=FDrainMediaOrdinal;
     if ThroughOrdinal > FStats.FAccountedMediaOrdinal then
     begin
       Inc(FStats.FDroppedMediaPackets, ThroughOrdinal - FStats.FAccountedMediaOrdinal);
@@ -2035,16 +2242,49 @@ begin
 end;
 
 procedure TRtmpClient.RequestStop;
+var
+  Connection: IRtmpConnection;
+  Interruptible: IRtmpInterruptibleConnection;
 begin
   FLock.Acquire;
   try
     FState:=csStopped;
     if FRelayThread <> nil then
       FRelayThread.Terminate;
+    if FDrainRequested AND (NOT FDrainFinished) then
+    begin
+      FDrainResult:=drDisconnected;
+      FDrainFinished:=True;
+      FDrainDone.SetEvent;
+    end;
+    Connection:=FConnection;
+    if Connection <> nil then
+    begin
+      if Supports(Connection, IRtmpInterruptibleConnection, Interruptible) then
+        Interruptible.Interrupt;
+    end;
   finally
     FLock.Release;
   end;
-  CloseConnection;
+  if (Connection <> nil) AND (Interruptible = nil) then
+    Connection.Close;
+end;
+
+procedure TRtmpClient.CompleteDrain(AResult: TRtmpDrainResult);
+begin
+  FLock.Acquire;
+  try
+    if FDrainRequested AND (NOT FDrainFinished) then
+    begin
+      if (AResult <> drTimedOut) AND (RtmpGetTickCount64 >= FDrainDeadline) then
+        AResult:=drTimedOut;
+      FDrainResult:=AResult;
+      FDrainFinished:=True;
+      FDrainDone.SetEvent;
+    end;
+  finally
+    FLock.Release;
+  end;
 end;
 
 procedure TRtmpClient.Start;
@@ -2076,6 +2316,7 @@ begin
     FillChar(FStats, SizeOf(FStats), 0);
     FStats.FAccountedMediaOrdinal:=FDeliveryBaseline;
     FDeliveryFinalized:=False;
+    FDrainRequested:=False;
     FStartedAt:=RtmpGetTickCount64;
     FLastBitrateTick:=FStartedAt;
     FLastBitrateBytes:=0;
@@ -2102,18 +2343,98 @@ begin
   try
     if FStopping then
       Exit;
-    FStopping:=True;
-    FState:=csStopped;
     RelayThread:=FRelayThread;
-    if RelayThread <> nil then
-      RelayThread.Terminate;
+    if (RelayThread <> nil) AND (RelayThread.ThreadID = TThread.CurrentThread.ThreadID) then
+    begin
+      RequestStop;
+      Exit;
+    end;
+    FStopping:=True;
   finally
     FLock.Release;
   end;
+  FinishStop(RelayThread);
+end;
+
+function TRtmpClient.StopAndDrain(ATimeoutMS: Cardinal): TRtmpDrainResult;
+var
+  CanDrain: Boolean;
+  Deadline, NowTick: TRtmpTick;
+  RelayThread: TThread;
+  WaitMS: Cardinal;
+  WaitResult: TWaitResult;
+begin
+  Deadline:=RtmpGetTickCount64 + ATimeoutMS;
+  FLock.Acquire;
   try
-    RequestStop;
-    if RelayThread <> nil then
-      RelayThread.WaitFor;
+    RelayThread:=FRelayThread;
+    if (RelayThread <> nil) AND (RelayThread.ThreadID = TThread.CurrentThread.ThreadID) then
+      raise EInvalidOpException.Create('StopAndDrain must be called outside the relay thread');
+    if FStopping then
+      Exit(drDisconnected);
+    if FDeliveryFinalized then
+      Exit(drDisconnected);
+
+    FDrainPacketOrdinal:=0;
+    FDrainMediaOrdinal:=0;
+    if FBuffer <> nil then
+      FBuffer.GetDrainPoint(FDrainPacketOrdinal, FDrainMediaOrdinal);
+    FDrainDeadline:=Deadline;
+    CanDrain:=(FState = csStreaming) AND (FConnection <> nil) AND (RelayThread <> nil);
+    if CanDrain then
+    begin
+      if FDrainDone = nil then
+        FDrainDone:=TEvent.Create(nil, True, False, '')
+      else
+        FDrainDone.ResetEvent;
+    end;
+    FDrainResult:=drDisconnected;
+    FDrainFinished:=NOT CanDrain;
+    FDrainRequested:=True;
+    FStopping:=True;
+  finally
+    FLock.Release;
+  end;
+
+  try
+    if CanDrain then
+    begin
+      repeat
+        NowTick:=RtmpGetTickCount64;
+        if NowTick >= Deadline then
+        begin
+          CompleteDrain(drTimedOut);
+          Break;
+        end;
+        WaitMS:=Cardinal(Deadline - NowTick);
+        if WaitMS > Cardinal(High(Integer)) then
+          WaitMS:=High(Integer);
+        WaitResult:=FDrainDone.WaitFor(WaitMS);
+        if WaitResult = wrError then
+          CompleteDrain(drDisconnected);
+      until WaitResult <> wrTimeout;
+    end;
+  finally
+    Result:=FinishStop(RelayThread);
+  end;
+end;
+
+function TRtmpClient.FinishStop(ARelayThread: TThread): TRtmpDrainResult;
+var
+  DrainFinishedByWorker: Boolean;
+begin
+  try
+    FLock.Acquire;
+    try
+      DrainFinishedByWorker:=FDrainRequested AND FDrainFinished AND
+        (FDrainResult IN [drDrained, drPacketsDropped]);
+    finally
+      FLock.Release;
+    end;
+    if NOT DrainFinishedByWorker then
+      RequestStop;
+    if ARelayThread <> nil then
+      ARelayThread.WaitFor;
     if NOT FDeliveryFinalized then
     begin
       AccountUnavailableMedia(True);
@@ -2123,6 +2444,9 @@ begin
     FLock.Acquire;
     try
       FreeAndNil(FRelayThread);
+      Result:=FDrainResult;
+      FDrainRequested:=False;
+      FState:=csStopped;
       FStopping:=False;
     finally
       FLock.Release;

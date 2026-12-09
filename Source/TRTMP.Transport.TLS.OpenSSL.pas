@@ -173,9 +173,11 @@ type
   TERRErrorStringN = procedure(AError: NativeUInt; ABuffer: PAnsiChar;
     ALength: NativeUInt); cdecl;
 
-  TRtmpOpenSSLConnection = class(TInterfacedObject, IRtmpConnection)
+  TRtmpOpenSSLConnection = class(TInterfacedObject, IRtmpConnection,
+    IRtmpInterruptibleConnection)
   private
     FConnection: IRtmpConnection;
+    FInterruptible: IRtmpInterruptibleConnection;
     FContext: PSSL_CTX;
     FSSL: PSSL;
     function SocketHandle: LongInt;
@@ -184,6 +186,7 @@ type
       AContext: PSSL_CTX; ASSL: PSSL);
     destructor Destroy; override;
     procedure Close;
+    procedure Interrupt;
     function GetConnected: Boolean;
     function GetLocalEndpoint: TRtmpSocketEndpoint;
     function GetRemoteEndpoint: TRtmpSocketEndpoint;
@@ -716,6 +719,7 @@ constructor TRtmpOpenSSLConnection.Create(const AConnection: IRtmpConnection;
 begin
   inherited Create;
   FConnection:=AConnection;
+  Supports(AConnection, IRtmpInterruptibleConnection, FInterruptible);
   FContext:=AContext;
   FSSL:=ASSL;
 end;
@@ -756,6 +760,12 @@ function TRtmpOpenSSLConnection.GetConnected: Boolean;
 begin
   Result:=(FSSL <> nil) AND (FConnection <> nil) AND
     FConnection.Connected;
+end;
+
+procedure TRtmpOpenSSLConnection.Interrupt;
+begin
+  if FInterruptible <> nil then
+    FInterruptible.Interrupt;
 end;
 
 function TRtmpOpenSSLConnection.GetLocalEndpoint: TRtmpSocketEndpoint;
