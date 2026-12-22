@@ -46,3 +46,7 @@ if "$ROOT/Bin/win64/RtmpTlsTransportSmoke.exe" \
   exit 1
 fi
 printf 'TLS_VERIFY_REJECTION_OK provider=Windows Schannel TLS transport\n'
+
+"$ROOT/build-delphi.sh" Tests/RtmpTlsServerHandshakeSmoke.pas Win64
+timeout 60 "$ROOT/Bin/win64/RtmpTlsServerHandshakeSmoke.exe" "$((PORT + 10))" \
+  "$(wslpath -w "$TMP_DIR/server.pfx")" - "$PASSWORD"

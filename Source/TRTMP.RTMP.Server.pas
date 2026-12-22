@@ -44,6 +44,7 @@ type
   private
     FConnection: IRtmpConnection;
     FServer: TRtmpServer;
+    function CompleteSecureHandshake(ATimeoutMS: Integer): Boolean;
     function IsStopRequested: Boolean;
   protected
     procedure Execute; override;
@@ -130,7 +131,30 @@ type
 implementation
 
 uses
+  TRTMP.Core.Compat,
   TRTMP.Transport.Platform;
+
+type
+  // Lets a transport handshake observe a stop request. The handshake runs
+  // inside the thread's Execute, so the thread outlives this object's use.
+  TRtmpSessionStopSignal = class(TInterfacedObject, IRtmpConnectCancellation)
+  private
+    FThread: TRtmpServerSessionThread;
+  public
+    constructor Create(AThread: TRtmpServerSessionThread);
+    function IsCancelled: Boolean;
+  end;
+
+constructor TRtmpSessionStopSignal.Create(AThread: TRtmpServerSessionThread);
+begin
+  inherited Create;
+  FThread:=AThread;
+end;
+
+function TRtmpSessionStopSignal.IsCancelled: Boolean;
+begin
+  Result:=FThread.IsStopRequested;
+end;
 
 constructor TRtmpServerAcceptThread.Create(AServer: TRtmpServer);
 begin
@@ -142,6 +166,7 @@ end;
 procedure TRtmpServerAcceptThread.Execute;
 var
   Connection: IRtmpConnection;
+  PendingListener: IRtmpPendingHandshakeListener;
 begin
   while NOT Terminated do
   begin
@@ -150,7 +175,13 @@ begin
         Break;
 
       FServer.ReapSessionThreads;
-      Connection:=FServer.Listener.Accept(200);
+      // Secure handshakes run on the session thread. Here a slow peer would
+      // block every other client.
+      if Supports(FServer.Listener, IRtmpPendingHandshakeListener,
+        PendingListener) then
+        Connection:=PendingListener.AcceptPending(200)
+      else
+        Connection:=FServer.Listener.Accept(200);
       if Connection <> nil then
         FServer.StartSessionThread(Connection);
     except
@@ -183,8 +214,34 @@ begin
   Result:=Terminated;
 end;
 
+function TRtmpServerSessionThread.CompleteSecureHandshake(
+  ATimeoutMS: Integer): Boolean;
+var
+  Handshake: IRtmpServerHandshake;
+  RemoteEndpoint: TRtmpSocketEndpoint;
+begin
+  Result:=True;
+  if NOT Supports(FConnection, IRtmpServerHandshake, Handshake) then
+    Exit;
+  RemoteEndpoint:=FConnection.RemoteEndpoint;
+  try
+    Handshake.CompleteHandshake(ATimeoutMS,
+      TRtmpSessionStopSignal.Create(Self) AS IRtmpConnectCancellation);
+  except
+    on E: ERtmpTransportError do
+    begin
+      Result:=False;
+      if NOT Terminated then
+        FServer.Log(llWarning, 'handshake', Format('%s:%d %s',
+          [RemoteEndpoint.Address, RemoteEndpoint.Port, E.Message]));
+    end;
+  end;
+end;
+
 procedure TRtmpServerSessionThread.Execute;
 var
+  ElapsedMS: UInt64;
+  HandshakeStartedAt: UInt64;
   Session: TRtmpServerSession;
   Config: TRtmpServerConfig;
   ConnectedNotified: Boolean;
@@ -196,6 +253,18 @@ begin
       if Terminated then
         Exit;
       Config:=FServer.Config;
+      HandshakeStartedAt:=RtmpGetTickCount64;
+      if NOT CompleteSecureHandshake(Config.HandshakeTimeoutMS) then
+        Exit;
+      // The secure and RTMP handshakes share one deadline.
+      if Config.HandshakeTimeoutMS > 0 then
+      begin
+        ElapsedMS:=RtmpGetTickCount64 - HandshakeStartedAt;
+        if ElapsedMS >= UInt64(Config.HandshakeTimeoutMS) then
+          Config.HandshakeTimeoutMS:=1
+        else
+          Dec(Config.HandshakeTimeoutMS, Integer(ElapsedMS));
+      end;
       Session:=TRtmpServerSession.Create(FConnection);
       Session.SessionID:=FServer.AllocateSessionID;
       Session.AllowPlay:=Config.AllowPlay;
