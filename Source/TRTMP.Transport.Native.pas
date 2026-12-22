@@ -178,13 +178,21 @@ begin
   ASocket:=RTMP_INVALID_SOCKET;
 end;
 
-procedure SetReuseAddr(ASocket: TRtmpSocketHandle);
+procedure RaiseSocketError(const AOperation: string;
+  AErrorCode: Integer = 0); forward;
+
+// Allows a prompt server restart without letting two listeners share a port.
+procedure ConfigureListenerAddress(ASocket: TRtmpSocketHandle);
 var
   OptValue: LongInt;
 begin
   OptValue:=1;
   {$IFDEF MSWINDOWS}
-  setsockopt(ASocket, SOL_SOCKET, SO_REUSEADDR, @OptValue, SizeOf(OptValue));
+  // SO_REUSEADDR on Windows would let any process bind the active port and
+  // receive its clients.
+  if setsockopt(ASocket, SOL_SOCKET, Integer(SO_EXCLUSIVEADDRUSE), @OptValue,
+    SizeOf(OptValue)) <> 0 then
+    RaiseSocketError('set exclusive address use');
   {$ELSE}
   fpsetsockopt(ASocket, SOL_SOCKET, SO_REUSEADDR, @OptValue, SizeOf(OptValue));
   {$ENDIF}
@@ -308,7 +316,7 @@ begin
   {$ENDIF}
 end;
 
-procedure RaiseSocketError(const AOperation: string; AErrorCode: Integer = 0);
+procedure RaiseSocketError(const AOperation: string; AErrorCode: Integer);
 begin
   if AErrorCode = 0 then
     AErrorCode:=LastSocketErrorCode;
@@ -706,7 +714,7 @@ begin
 
   SocketHandle:=CreateNativeSocket;
   try
-    SetReuseAddr(SocketHandle);
+    ConfigureListenerAddress(SocketHandle);
 
     {$IFDEF MSWINDOWS}
     if Winapi.Winsock2.bind(SocketHandle, SockAddrAny, SizeOf(SockAddr)) <> 0 then

@@ -1,0 +1,5 @@
+# Scripts must stay LF: CRLF breaks bash and shebang lines.
+*.sh  text eol=lf
+*.py  text eol=lf
+# Delphi's native format on disk; Git stores these as LF.
+*.pas text eol=crlf

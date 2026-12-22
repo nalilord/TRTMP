@@ -174,18 +174,21 @@ type
     ALength: NativeUInt); cdecl;
 
   TRtmpOpenSSLConnection = class(TInterfacedObject, IRtmpConnection,
-    IRtmpInterruptibleConnection)
+    IRtmpInterruptibleConnection, IRtmpServerHandshake)
   private
     FConnection: IRtmpConnection;
+    FHandshakeCompleted: Boolean;
     FInterruptible: IRtmpInterruptibleConnection;
     FContext: PSSL_CTX;
     FSSL: PSSL;
     function SocketHandle: LongInt;
   public
     constructor Create(const AConnection: IRtmpConnection;
-      AContext: PSSL_CTX; ASSL: PSSL);
+      AContext: PSSL_CTX; ASSL: PSSL; AHandshakeCompleted: Boolean);
     destructor Destroy; override;
     procedure Close;
+    procedure CompleteHandshake(ATimeoutMS: Integer;
+      const ACancellation: IRtmpConnectCancellation);
     procedure Interrupt;
     function GetConnected: Boolean;
     function GetLocalEndpoint: TRtmpSocketEndpoint;
@@ -194,7 +197,8 @@ type
     function Send(const ABuffer; ACount: Integer; ATimeoutMS: Integer): Integer;
   end;
 
-  TRtmpOpenSSLListener = class(TInterfacedObject, IRtmpListener)
+  TRtmpOpenSSLListener = class(TInterfacedObject, IRtmpListener,
+    IRtmpPendingHandshakeListener)
   private
     FContext: PSSL_CTX;
     FListener: IRtmpListener;
@@ -202,6 +206,7 @@ type
     constructor Create(const AListener: IRtmpListener; AContext: PSSL_CTX);
     destructor Destroy; override;
     function Accept(ATimeoutMS: Integer): IRtmpConnection;
+    function AcceptPending(ATimeoutMS: Integer): IRtmpConnection;
     procedure Close;
     function GetBoundEndpoint: TRtmpSocketEndpoint;
     function GetListening: Boolean;
@@ -628,17 +633,13 @@ begin
     RaiseOpenSSLError('setting TLS peer hostname verification');
 end;
 
-procedure RunHandshake(ASSL: PSSL; AServer: Boolean;
-  ASocket, ATimeoutMS: Integer);
+procedure RunClientHandshake(ASSL: PSSL; ASocket, ATimeoutMS: Integer);
 var
   ErrorCode: Integer;
   HandshakeResult: Integer;
 begin
   SetSocketTimeout(ASocket, ATimeoutMS);
-  if AServer then
-    HandshakeResult:=GSSLAccept(ASSL)
-  else
-    HandshakeResult:=GSSLConnect(ASSL);
+  HandshakeResult:=GSSLConnect(ASSL);
   if HandshakeResult = 1 then
     Exit;
 
@@ -650,17 +651,29 @@ begin
   RaiseOpenSSLError('TLS handshake');
 end;
 
-procedure RunCancelableClientHandshake(ASSL: PSSL; ASocket: Integer;
-  ADeadlineMS: UInt64; const ACancellation: IRtmpConnectCancellation);
+procedure CheckHandshakeActive(ADeadlineMS: UInt64;
+  const ACancellation: IRtmpConnectCancellation);
+begin
+  if (ACancellation <> nil) AND ACancellation.IsCancelled then
+    raise ERtmpTransportError.Create('TLS handshake was cancelled');
+  if GetTickCount64 >= ADeadlineMS then
+    raise ERtmpTransportError.Create('TLS handshake timed out');
+end;
+
+// Runs the handshake against one elapsed deadline, however the peer paces its
+// data. ACancellation is optional.
+procedure RunCancelableHandshake(ASSL: PSSL; AServer: Boolean;
+  ASocket: Integer; ADeadlineMS: UInt64;
+  const ACancellation: IRtmpConnectCancellation);
+const
+  POLL_MS = 50;
 var
   ErrorCode: Integer;
   Flags: Integer;
   HandshakeResult: Integer;
-  RemainingMS: Integer;
   ReadSet: TFDSet;
   ReadSetPtr: PFDSet;
   TimeValue: TTimeVal;
-  WaitMS: Integer;
   WriteSet: TFDSet;
   WriteSetPtr: PFDSet;
 begin
@@ -670,11 +683,11 @@ begin
     raise ERtmpTransportError.Create('Cannot make TLS socket nonblocking');
   try
     repeat
-      if ACancellation.IsCancelled then
-        raise ERtmpTransportError.Create('Outbound TLS handshake was cancelled');
-      if GetTickCount64 >= ADeadlineMS then
-        raise ERtmpTransportError.Create('TLS handshake timed out');
-      HandshakeResult:=GSSLConnect(ASSL);
+      CheckHandshakeActive(ADeadlineMS, ACancellation);
+      if AServer then
+        HandshakeResult:=GSSLAccept(ASSL)
+      else
+        HandshakeResult:=GSSLConnect(ASSL);
       if HandshakeResult = 1 then
         Exit;
       ErrorCode:=GSSLGetError(ASSL, HandshakeResult);
@@ -682,14 +695,7 @@ begin
          (ErrorCode <> SSL_ERROR_WANT_WRITE) then
         RaiseOpenSSLError('TLS handshake');
       repeat
-        if ACancellation.IsCancelled then
-          raise ERtmpTransportError.Create('Outbound TLS handshake was cancelled');
-        if GetTickCount64 >= ADeadlineMS then
-          raise ERtmpTransportError.Create('TLS handshake timed out');
-        RemainingMS:=Integer(ADeadlineMS - GetTickCount64);
-        WaitMS:=RemainingMS;
-        if WaitMS > 50 then
-          WaitMS:=50;
+        CheckHandshakeActive(ADeadlineMS, ACancellation);
         fpFD_ZERO(ReadSet);
         fpFD_ZERO(WriteSet);
         ReadSetPtr:=nil;
@@ -703,8 +709,8 @@ begin
           fpFD_SET(ASocket, WriteSet);
           WriteSetPtr:=@WriteSet;
         end;
-        TimeValue.tv_sec:=WaitMS DIV 1000;
-        TimeValue.tv_usec:=(WaitMS MOD 1000) * 1000;
+        TimeValue.tv_sec:=0;
+        TimeValue.tv_usec:=POLL_MS * 1000;
       until fpselect(ASocket + 1, ReadSetPtr, WriteSetPtr,
         nil, @TimeValue) > 0;
     until False;
@@ -715,10 +721,11 @@ begin
 end;
 
 constructor TRtmpOpenSSLConnection.Create(const AConnection: IRtmpConnection;
-  AContext: PSSL_CTX; ASSL: PSSL);
+  AContext: PSSL_CTX; ASSL: PSSL; AHandshakeCompleted: Boolean);
 begin
   inherited Create;
   FConnection:=AConnection;
+  FHandshakeCompleted:=AHandshakeCompleted;
   Supports(AConnection, IRtmpInterruptibleConnection, FInterruptible);
   FContext:=AContext;
   FSSL:=ASSL;
@@ -739,8 +746,12 @@ procedure TRtmpOpenSSLConnection.Close;
 begin
   if FSSL <> nil then
   begin
-    SetSocketTimeout(SocketHandle, 1000);
-    GSSLShutdown(FSSL);
+    // There is no TLS session to shut down before the handshake succeeds.
+    if FHandshakeCompleted then
+    begin
+      SetSocketTimeout(SocketHandle, 1000);
+      GSSLShutdown(FSSL);
+    end;
     GSSLFree(FSSL);
     FSSL:=nil;
   end;
@@ -756,9 +767,31 @@ begin
   end;
 end;
 
+procedure TRtmpOpenSSLConnection.CompleteHandshake(ATimeoutMS: Integer;
+  const ACancellation: IRtmpConnectCancellation);
+var
+  DeadlineMS: UInt64;
+begin
+  if FHandshakeCompleted then
+    Exit;
+  if FSSL = nil then
+    raise ERtmpTransportError.Create('TLS connection is closed');
+  DeadlineMS:=High(UInt64);
+  if ATimeoutMS > 0 then
+    DeadlineMS:=GetTickCount64 + UInt64(ATimeoutMS);
+  try
+    RunCancelableHandshake(FSSL, True, SocketHandle, DeadlineMS,
+      ACancellation);
+    FHandshakeCompleted:=True;
+  except
+    Close;
+    raise;
+  end;
+end;
+
 function TRtmpOpenSSLConnection.GetConnected: Boolean;
 begin
-  Result:=(FSSL <> nil) AND (FConnection <> nil) AND
+  Result:=FHandshakeCompleted AND (FSSL <> nil) AND (FConnection <> nil) AND
     FConnection.Connected;
 end;
 
@@ -852,6 +885,14 @@ begin
 end;
 
 function TRtmpOpenSSLListener.Accept(ATimeoutMS: Integer): IRtmpConnection;
+begin
+  Result:=AcceptPending(ATimeoutMS);
+  if Result <> nil then
+    (Result AS IRtmpServerHandshake).CompleteHandshake(ATimeoutMS, nil);
+end;
+
+function TRtmpOpenSSLListener.AcceptPending(
+  ATimeoutMS: Integer): IRtmpConnection;
 var
   Connection: IRtmpConnection;
   SSL: PSSL;
@@ -870,8 +911,7 @@ begin
   try
     if GSSLSetFD(SSL, ConnectionSocket(Connection)) <> 1 then
       RaiseOpenSSLError('attaching TLS server socket');
-    RunHandshake(SSL, True, ConnectionSocket(Connection), ATimeoutMS);
-    Result:=TRtmpOpenSSLConnection.Create(Connection, nil, SSL);
+    Result:=TRtmpOpenSSLConnection.Create(Connection, nil, SSL, False);
     SSL:=nil;
   finally
     if SSL <> nil then
@@ -985,9 +1025,9 @@ begin
       RaiseOpenSSLError('attaching TLS client socket');
     ConfigureClientIdentity(SSL, AOptions);
     if ACancellation = nil then
-      RunHandshake(SSL, False, ConnectionSocket(Connection), RemainingMS)
+      RunClientHandshake(SSL, ConnectionSocket(Connection), RemainingMS)
     else
-      RunCancelableClientHandshake(SSL, ConnectionSocket(Connection),
+      RunCancelableHandshake(SSL, False, ConnectionSocket(Connection),
         DeadlineMS, ACancellation);
     if (ACancellation <> nil) AND ACancellation.IsCancelled then
       raise ERtmpTransportError.Create('Outbound TLS handshake was cancelled');
@@ -998,7 +1038,7 @@ begin
         'TLS peer certificate verification failed with code %d',
         [GSSLGetVerifyResult(SSL)]);
 
-    Result:=TRtmpOpenSSLConnection.Create(Connection, Context, SSL);
+    Result:=TRtmpOpenSSLConnection.Create(Connection, Context, SSL, True);
     Connection:=nil;
     Context:=nil;
     SSL:=nil;

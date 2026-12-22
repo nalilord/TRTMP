@@ -22,6 +22,15 @@ in `tcUrl`, and never falls back to cleartext after a TLS error. Redirects from
 Both implementations enforce `MinimumVersion`, which defaults to TLS 1.2.
 `tlsVersion13` requires TLS 1.3 and fails if the platform cannot negotiate it.
 
+`TRtmpServer` accepts the TCP connection on its accept thread and runs the TLS
+handshake on the session thread, so a slow or silent peer does not delay other
+clients. The TLS and RTMP handshakes share the `HandshakeTimeoutMS` deadline.
+A connection occupies a `MaxSessions` slot while its handshake is pending.
+Custom secure listeners get the same behavior by implementing
+`IRtmpPendingHandshakeListener` and `IRtmpServerHandshake`; otherwise the server
+uses `Accept`, which should then return promptly. When `Accept` is called
+directly on a built-in TLS listener, it still completes the handshake first.
+
 ### Windows Schannel
 
 - Server and client identities use one PFX/P12 `CertificateFile` with an
@@ -118,6 +127,9 @@ passwords in broadly readable configuration files.
   self-signed client deliberately disables peer verification; production
   defaults remain verified. A second connection asserts that Schannel rejects
   the same untrusted certificate when verification is enabled.
+- `Tests/RtmpTlsServerHandshakeSmoke.pas` runs from both scripts. It checks that
+  a trickling peer cannot block other clients or `Stop`, is dropped at the
+  deadline, and that a second server cannot bind the active port.
 - `Tests/ffmpeg-rtmps-integration.sh` verifies a real FFmpeg H.264/AAC publish
   into `TRtmpServer` over RTMPS, rejects an untrusted FFmpeg connection, and
   verifies a packet-exact RTMPS relay through `TRtmpClient` into a second

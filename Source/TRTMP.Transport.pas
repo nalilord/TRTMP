@@ -71,6 +71,24 @@ type
       const ACancellation: IRtmpConnectCancellation): IRtmpConnection;
   end;
 
+  // Implemented by accepted connections whose secure handshake is still pending.
+  // ATimeoutMS bounds the whole handshake; a nonpositive value disables the
+  // deadline. ACancellation may be nil. Raises after closing the connection if
+  // the handshake does not complete.
+  IRtmpServerHandshake = interface(IInterface)
+    ['{B0D7C5B4-5E0E-4F0C-9C52-6A1B7F7E2D18}']
+    procedure CompleteHandshake(ATimeoutMS: Integer;
+      const ACancellation: IRtmpConnectCancellation);
+  end;
+
+  // Implemented by secure listeners. Unlike Accept, AcceptPending never waits
+  // for the peer, so one accept thread can serve every client. The caller must
+  // complete IRtmpServerHandshake before using the connection for I/O.
+  IRtmpPendingHandshakeListener = interface(IInterface)
+    ['{3F0B8F0E-7C0A-4C39-8B5B-0E2F1D6A9C47}']
+    function AcceptPending(ATimeoutMS: Integer): IRtmpConnection;
+  end;
+
   TRtmpNullTransportFactory = class(TInterfacedObject, IRtmpTransportFactory)
   public
     function CreateClientConnection(const ARemoteEndpoint: TRtmpSocketEndpoint;

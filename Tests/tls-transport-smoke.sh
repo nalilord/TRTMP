@@ -65,3 +65,7 @@ if "$ROOT/Bin/linux/RtmpTlsTransportSmoke" \
   exit 1
 fi
 printf 'TLS_KEY_PASSWORD_REJECTION_OK provider=system OpenSSL TLS transport\n'
+
+"$ROOT/build-fpc.sh" Tests/RtmpTlsServerHandshakeSmoke.pas
+timeout 60 "$ROOT/Bin/linux/RtmpTlsServerHandshakeSmoke" "$((PORT + 10))" \
+  "$TMP_DIR/server-cert.pem" "$TMP_DIR/server-key.pem"

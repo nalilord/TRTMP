@@ -91,6 +91,7 @@ end;
 
 uses
   Classes,
+  TRTMP.Core.Compat,
   {$IFDEF FPC}
   Windows;
   {$ELSE}
@@ -188,7 +189,7 @@ type
   end;
 
   TRtmpSChannelConnection = class(TInterfacedObject, IRtmpConnection,
-    IRtmpInterruptibleConnection)
+    IRtmpInterruptibleConnection, IRtmpServerHandshake)
   private
     FConnection: IRtmpConnection;
     FInterruptible: IRtmpInterruptibleConnection;
@@ -196,6 +197,8 @@ type
     FContextValid: Boolean;
     FCredential: ISChannelCredential;
     FEncryptedInput: TBytes;
+    FHandshakeCompleted: Boolean;
+    FMinimumVersion: TRtmpTlsVersion;
     FPlainInput: TBytes;
     FServer: Boolean;
     FServerName: string;
@@ -207,8 +210,13 @@ type
       const ACredential: ISChannelCredential; const AContext: TSecHandle;
       AServer: Boolean; const AServerName: string;
       const AEncryptedInput: TBytes);
+    constructor CreatePendingServer(const AConnection: IRtmpConnection;
+      const ACredential: ISChannelCredential;
+      AMinimumVersion: TRtmpTlsVersion);
     destructor Destroy; override;
     procedure Close;
+    procedure CompleteHandshake(ATimeoutMS: Integer;
+      const ACancellation: IRtmpConnectCancellation);
     procedure Interrupt;
     function GetConnected: Boolean;
     function GetLocalEndpoint: TRtmpSocketEndpoint;
@@ -217,7 +225,8 @@ type
     function Send(const ABuffer; ACount: Integer; ATimeoutMS: Integer): Integer;
   end;
 
-  TRtmpSChannelListener = class(TInterfacedObject, IRtmpListener)
+  TRtmpSChannelListener = class(TInterfacedObject, IRtmpListener,
+    IRtmpPendingHandshakeListener)
   private
     FCredential: ISChannelCredential;
     FListener: IRtmpListener;
@@ -228,6 +237,7 @@ type
       AMinimumVersion: TRtmpTlsVersion);
     destructor Destroy; override;
     function Accept(ATimeoutMS: Integer): IRtmpConnection;
+    function AcceptPending(ATimeoutMS: Integer): IRtmpConnection;
     procedure Close;
     function GetBoundEndpoint: TRtmpSocketEndpoint;
     function GetListening: Boolean;
@@ -641,6 +651,34 @@ begin
   Result:=True;
 end;
 
+// Receives handshake data. Without a deadline, ATimeoutMS bounds this one read.
+// With a deadline, short reads continue until data arrives, the elapsed
+// deadline passes, or the handshake is cancelled.
+procedure ReceiveHandshakeData(const AConnection: IRtmpConnection;
+  var AData: TBytes; ATimeoutMS: Integer; ADeadlineMS: UInt64;
+  const ACancellation: IRtmpConnectCancellation);
+const
+  POLL_MS = 50;
+begin
+  if ADeadlineMS = 0 then
+  begin
+    if NOT ReceiveMore(AConnection, AData, ATimeoutMS) then
+      raise ERtmpTransportError.Create('Schannel handshake timed out');
+    Exit;
+  end;
+  repeat
+    if (ACancellation <> nil) AND ACancellation.IsCancelled then
+      raise ERtmpTransportError.Create('Schannel handshake was cancelled');
+    if RtmpGetTickCount64 >= ADeadlineMS then
+      raise ERtmpTransportError.Create('Schannel handshake timed out');
+    if ReceiveMore(AConnection, AData, POLL_MS) then
+      Exit;
+    if NOT AConnection.Connected then
+      raise ERtmpTransportError.Create(
+        'Peer closed the connection during the Schannel handshake');
+  until False;
+end;
+
 procedure KeepExtraBuffer(var AData: TBytes;
   const ABuffers: array of TSecBuffer);
 var
@@ -668,7 +706,9 @@ end;
 procedure PerformSChannelHandshake(const AConnection: IRtmpConnection;
   const ACredential: ISChannelCredential; AServer: Boolean;
   const AServerName: string; var AContext: TSecHandle;
-  var AContextValid: Boolean; var AInput: TBytes; ATimeoutMS: Integer);
+  var AContextValid: Boolean; var AInput: TBytes; ATimeoutMS: Integer;
+  ADeadlineMS: UInt64 = 0;
+  const ACancellation: IRtmpConnectCancellation = nil);
 var
   ContextAttributes: Cardinal;
   ContextPointer: PSecHandle;
@@ -683,8 +723,8 @@ begin
   TargetName:=UnicodeString(AServerName);
   repeat
     if AServer AND (Length(AInput) = 0) then
-      if NOT ReceiveMore(AConnection, AInput, ATimeoutMS) then
-        raise ERtmpTransportError.Create('Schannel server handshake timed out');
+      ReceiveHandshakeData(AConnection, AInput, ATimeoutMS, ADeadlineMS,
+        ACancellation);
 
     FillChar(InputBuffers, SizeOf(InputBuffers), 0);
     FillChar(InputDescription, SizeOf(InputDescription), 0);
@@ -745,8 +785,8 @@ begin
 
     if Status = SEC_E_INCOMPLETE_MESSAGE then
     begin
-      if NOT ReceiveMore(AConnection, AInput, ATimeoutMS) then
-        raise ERtmpTransportError.Create('Schannel handshake timed out');
+      ReceiveHandshakeData(AConnection, AInput, ATimeoutMS, ADeadlineMS,
+        ACancellation);
       Continue;
     end;
 
@@ -755,8 +795,8 @@ begin
     begin
       KeepExtraBuffer(AInput, InputBuffers);
       if Length(AInput) = 0 then
-        if NOT ReceiveMore(AConnection, AInput, ATimeoutMS) then
-          raise ERtmpTransportError.Create('Schannel handshake timed out');
+        ReceiveHandshakeData(AConnection, AInput, ATimeoutMS, ADeadlineMS,
+          ACancellation);
       Continue;
     end;
 
@@ -799,11 +839,24 @@ begin
   FCredential:=ACredential;
   FContext:=AContext;
   FContextValid:=True;
+  FHandshakeCompleted:=True;
   FServer:=AServer;
   FServerName:=AServerName;
   FEncryptedInput:=Copy(AEncryptedInput);
   FPlainInput:=nil;
   RefreshStreamSizes;
+end;
+
+constructor TRtmpSChannelConnection.CreatePendingServer(
+  const AConnection: IRtmpConnection;
+  const ACredential: ISChannelCredential; AMinimumVersion: TRtmpTlsVersion);
+begin
+  inherited Create;
+  FConnection:=AConnection;
+  Supports(AConnection, IRtmpInterruptibleConnection, FInterruptible);
+  FCredential:=ACredential;
+  FMinimumVersion:=AMinimumVersion;
+  FServer:=True;
 end;
 
 destructor TRtmpSChannelConnection.Destroy;
@@ -829,9 +882,42 @@ begin
   FPlainInput:=nil;
 end;
 
+procedure TRtmpSChannelConnection.CompleteHandshake(ATimeoutMS: Integer;
+  const ACancellation: IRtmpConnectCancellation);
+const
+  SEND_TIMEOUT_MS = 1000;
+var
+  DeadlineMS: UInt64;
+  SendTimeoutMS: Integer;
+begin
+  if FHandshakeCompleted then
+    Exit;
+  if FConnection = nil then
+    raise ERtmpTransportError.Create('TLS connection is closed');
+  DeadlineMS:=High(UInt64);
+  SendTimeoutMS:=SEND_TIMEOUT_MS;
+  if ATimeoutMS > 0 then
+  begin
+    DeadlineMS:=RtmpGetTickCount64 + UInt64(ATimeoutMS);
+    if ATimeoutMS < SendTimeoutMS then
+      SendTimeoutMS:=ATimeoutMS;
+  end;
+  try
+    PerformSChannelHandshake(FConnection, FCredential, True, '', FContext,
+      FContextValid, FEncryptedInput, SendTimeoutMS, DeadlineMS,
+      ACancellation);
+    VerifyNegotiatedVersion(FContext, FMinimumVersion);
+    RefreshStreamSizes;
+    FHandshakeCompleted:=True;
+  except
+    Close;
+    raise;
+  end;
+end;
+
 function TRtmpSChannelConnection.GetConnected: Boolean;
 begin
-  Result:=FContextValid AND (FConnection <> nil) AND
+  Result:=FHandshakeCompleted AND FContextValid AND (FConnection <> nil) AND
     FConnection.Connected;
 end;
 
@@ -1018,33 +1104,22 @@ begin
 end;
 
 function TRtmpSChannelListener.Accept(ATimeoutMS: Integer): IRtmpConnection;
+begin
+  Result:=AcceptPending(ATimeoutMS);
+  if Result <> nil then
+    (Result AS IRtmpServerHandshake).CompleteHandshake(ATimeoutMS, nil);
+end;
+
+function TRtmpSChannelListener.AcceptPending(
+  ATimeoutMS: Integer): IRtmpConnection;
 var
   Connection: IRtmpConnection;
-  Context: TSecHandle;
-  ContextValid: Boolean;
-  Input: TBytes;
 begin
   Result:=nil;
   Connection:=FListener.Accept(ATimeoutMS);
-  if Connection = nil then
-    Exit;
-  FillChar(Context, SizeOf(Context), 0);
-  ContextValid:=False;
-  Input:=nil;
-  try
-    PerformSChannelHandshake(Connection, FCredential, True, '', Context,
-      ContextValid, Input, ATimeoutMS);
-    VerifyNegotiatedVersion(Context, FMinimumVersion);
-    Result:=TRtmpSChannelConnection.Create(Connection, FCredential, Context,
-      True, '', Input);
-    Connection:=nil;
-    ContextValid:=False;
-  finally
-    if ContextValid then
-      DeleteSecurityContext(@Context);
-    if Connection <> nil then
-      Connection.Close;
-  end;
+  if Connection <> nil then
+    Result:=TRtmpSChannelConnection.CreatePendingServer(Connection,
+      FCredential, FMinimumVersion);
 end;
 
 procedure TRtmpSChannelListener.Close;
