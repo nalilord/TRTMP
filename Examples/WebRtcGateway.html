@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>TRTMP browser loopback</title>
+<style>
+body { max-width: 46rem; margin: 3rem auto; padding: 1rem; background: #101927; color: #eef4fa; font: 16px system-ui }
+button, input { font: inherit; margin: .4rem .1rem; padding: .5rem; border: 0; border-radius: .3rem }
+button { background: #6fe5cb; color: #08251d; cursor: pointer }
+video { display: block; width: 100%; background: black; aspect-ratio: 16/9; margin: 1rem 0 }
+</style>
+<h1>TRTMP browser loopback</h1>
+<p>Publish a moving test pattern and 440 Hz tone to live/test. Open the same page in a second tab to watch.</p>
+<label>Bearer token <input type="password" id="token" autocomplete="off"></label>
+<button id="publish">Publish</button>
+<button id="watch">Watch</button>
+<button id="camera">Watch RTMP video</button>
+<button id="stop">Stop</button>
+<video id="screenVideo" autoplay playsinline controls></video>
+<output id="statusText">Idle</output>
+<script>
+const byId = id => document.getElementById(id);
+let active;
+async function stop() {
+  const s = active;
+  if (!s) return;
+  active = null;
+  clearInterval(s.animation);
+  clearInterval(s.monitor);
+  try {
+    if (s.location) {
+      const reply = await fetch(s.location, { method:'DELETE', headers:s.headers });
+      if (!reply.ok && reply.status !== 404) throw Error('DELETE ' + reply.status);
+    }
+  } finally {
+    s.pc.close();
+    s.stream?.getTracks().forEach(t => t.stop());
+    await s.audio.close();
+    byId('screenVideo').srcObject = null;
+  }
+  byId('statusText').textContent = 'Stopped';
+}
+function pattern(s) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const c = canvas.getContext('2d');
+  let frame = 0;
+  s.animation = setInterval(() => {
+    c.fillStyle = '#17425b';
+    c.fillRect(0, 0, 640, 360);
+    c.fillStyle = '#89f5d6';
+    c.fillRect(frame * 4 % 640, 0, 12, 360);
+    c.font = '32px monospace';
+    c.fillText('TRTMP  ' + frame++, 100, 175);
+  }, 50);
+  const oscillator = s.audio.createOscillator();
+  const destination = s.audio.createMediaStreamDestination();
+  oscillator.connect(destination);
+  oscillator.start();
+  s.stream = canvas.captureStream(20);
+  s.stream.addTrack(destination.stream.getAudioTracks()[0]);
+}
+async function stats() {
+  const s = active;
+  if (!s) return {};
+  const reports = await s.pc.getStats();
+  const result = {state:s.pc.connectionState, frames:0, codecs:[]};
+  for (const r of reports.values()) {
+    if (r.type !== (s.publish ? 'outbound-rtp' : 'inbound-rtp')) continue;
+    if (r.kind === 'video') result.frames = r.framesDecoded || r.framesEncoded || 0;
+    if (r.codecId) result.codecs.push(reports.get(r.codecId).mimeType);
+  }
+  if (s.meter) {
+    const bins = new Float32Array(s.meter.frequencyBinCount);
+    s.meter.getFloatFrequencyData(bins);
+    result.hz = bins.indexOf(Math.max(...bins)) * s.audio.sampleRate / s.meter.fftSize;
+  }
+  return result;
+}
+function localSDP(pc) {
+  return pc.localDescription.sdp.replace(/a=rtcp-mux\r\n(?!a=rtcp-mux-only)/g,
+    'a=rtcp-mux\r\na=rtcp-mux-only\r\n');
+}
+async function gather(pc) {
+  for (let i=0; i<100 && pc.iceGatheringState !== 'complete'; ++i)
+    await new Promise(resolve => setTimeout(resolve,50));
+  if (pc.iceGatheringState !== 'complete') throw Error('ICE timeout');
+  return localSDP(pc);
+}
+const cameraAudio = false;
+async function start(publish, camera = false) {
+  if (active) throw Error('Stop the previous session first');
+  const pc = new RTCPeerConnection({bundlePolicy:'max-bundle'});
+  const s = active = {pc, publish, audio:new AudioContext(),
+    headers:{Authorization:'Bearer ' + byId('token').value}};
+  const video = byId('screenVideo');
+  video.muted = publish;
+  await s.audio.resume();
+  if (publish) {
+    pattern(s);
+    video.srcObject = s.stream;
+    for (const track of s.stream.getTracks())
+      pc.addTransceiver(track, {direction:'sendonly', streams:[s.stream]});
+  } else {
+    const remote = video.srcObject = new MediaStream();
+    pc.ontrack = ({track}) => {
+      remote.addTrack(track);
+      if (track.kind === 'audio') {
+        s.meter = s.audio.createAnalyser();
+        s.audio.createMediaStreamSource(new MediaStream([track])).connect(s.meter);
+      }
+    };
+    for (const kind of (camera && !cameraAudio ? ['video'] : ['audio','video']))
+      pc.addTransceiver(kind,{direction:'recvonly'});
+  }
+  await pc.setLocalDescription(await pc.createOffer());
+  const trickle = new URLSearchParams(location.search).has('trickle');
+  const body = trickle ? localSDP(pc).replace(/^a=(candidate:.*|end-of-candidates)\r\n/gm,'')
+    : await gather(pc);
+  const reply = await fetch((publish ? '/whip/' : '/whep/') + (camera ? 'live/camera' : 'live/test'), {
+    method:'POST', headers:{...s.headers, 'Content-Type':'application/sdp'}, body
+  });
+  const counter = !publish && reply.status === 406;
+  if (reply.status !== 201 && !counter) throw Error('POST ' + reply.status);
+  const resource = reply.headers.get('Location');
+  if (!resource || new URL(resource,reply.url).origin !== location.origin ||
+      reply.headers.get('Content-Type')?.split(';')[0] !== 'application/sdp')
+    throw Error('Invalid session response');
+  s.location = resource;
+  const sdp = await reply.text();
+  if (counter) {
+    await pc.setLocalDescription({type:'rollback'});
+    await pc.setRemoteDescription({type:'offer', sdp});
+    await pc.setLocalDescription(await pc.createAnswer());
+    const result = await fetch(resource, {method:'PATCH',
+      headers:{...s.headers,'Content-Type':'application/sdp'}, body:await gather(pc)});
+    if (result.status !== 204) throw Error('PATCH ' + result.status);
+  } else {
+    await pc.setRemoteDescription({type:'answer', sdp});
+    if (trickle) {
+      const tag = reply.headers.get('ETag');
+      if (!tag) throw Error('Missing ICE tag');
+      s.iceTag = tag;
+      const lines = (await gather(pc)).split('\r\n');
+      const fragment = ['a=group:BUNDLE ', 'm=', 'a=mid:', 'a=ice-ufrag:', 'a=ice-pwd:']
+        .map(prefix=>lines.find(line=>line.startsWith(prefix)));
+      fragment.push(...lines.filter(line=>line.startsWith('a=candidate:')), 'a=end-of-candidates', '');
+      s.fragment = fragment.join('\r\n');
+      const update = await fetch(resource, {method:'PATCH',
+        headers:{...s.headers,'Content-Type':'application/trickle-ice-sdpfrag','If-Match':tag},
+        body:s.fragment});
+      if (update.status !== 204) throw Error('ICE PATCH ' + update.status);
+    }
+  }
+  s.monitor = setInterval(async () => {
+    const info = await stats();
+    if (active === s) byId('statusText').textContent = JSON.stringify(info);
+  }, 500);
+}
+for (const id of ['publish','watch','camera','stop']) byId(id).onclick = async () => {
+  try {
+    if (id === 'stop') await stop();
+    else if (!active) await start(id === 'publish', id === 'camera');
+  } catch (e) {
+    await stop().catch(()=>{});
+    byId('statusText').textContent = e.message;
+  }
+};
+</script>
+</html>

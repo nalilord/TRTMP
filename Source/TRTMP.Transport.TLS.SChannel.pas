@@ -34,6 +34,19 @@ type
     function TlsDescription: string;
   end;
 
+  {$IFDEF MSWINDOWS}
+  // Opt in for streaming control clients. Existing RTMP factories keep their ABI.
+  TRtmpControlSChannelFactory = class(TRtmpSChannelTransportFactory,
+    IRtmpCancelableTransportFactory, IRtmpCancelableTlsTransportFactory)
+  public
+    function CreateClientConnectionCancelable(const ARemoteEndpoint: TRtmpSocketEndpoint;
+      AConnectTimeoutMS: Integer; const ACancellation: IRtmpConnectCancellation): IRtmpConnection;
+    function CreateTlsClientConnectionCancelable(const ARemoteEndpoint: TRtmpSocketEndpoint;
+      const AOptions: TRtmpTlsClientOptions; AConnectTimeoutMS: Integer;
+      const ACancellation: IRtmpConnectCancellation): IRtmpConnection;
+  end;
+  {$ENDIF}
+
 implementation
 
 {$IFNDEF MSWINDOWS}
@@ -1164,11 +1177,19 @@ begin
   Result:=FNativeFactory.CreateListener(ABindEndpoint, ABacklog);
 end;
 
-function TRtmpSChannelTransportFactory.CreateTlsClientConnection(
-  const ARemoteEndpoint: TRtmpSocketEndpoint;
-  const AOptions: TRtmpTlsClientOptions;
-  AConnectTimeoutMS: Integer): IRtmpConnection;
+function TRtmpControlSChannelFactory.CreateClientConnectionCancelable(
+  const ARemoteEndpoint: TRtmpSocketEndpoint; AConnectTimeoutMS: Integer;
+  const ACancellation: IRtmpConnectCancellation): IRtmpConnection;
+begin
+  Result:=(FNativeFactory AS IRtmpCancelableTransportFactory).CreateClientConnectionCancelable(
+    ARemoteEndpoint, AConnectTimeoutMS, ACancellation);
+end;
+
+function ConnectSChannel(const Factory: IRtmpTransportFactory;
+  const ARemoteEndpoint: TRtmpSocketEndpoint; const AOptions: TRtmpTlsClientOptions;
+  AConnectTimeoutMS: Integer; const ACancellation: IRtmpConnectCancellation): IRtmpConnection;
 var
+  Deadline: UInt64;
   Connection: IRtmpConnection;
   Context: TSecHandle;
   ContextValid: Boolean;
@@ -1177,15 +1198,22 @@ var
 begin
   if AOptions.ServerName = '' then
     raise ERtmpTransportError.Create('TLS server name must not be empty');
+  Deadline:=0;
+  if (ACancellation <> nil) AND (AConnectTimeoutMS > 0) then
+    Deadline:=RtmpGetTickCount64 + UInt64(AConnectTimeoutMS);
   Credential:=TSChannelCredential.CreateClient(AOptions);
-  Connection:=FNativeFactory.CreateClientConnection(ARemoteEndpoint,
-    AConnectTimeoutMS);
+  if ACancellation = nil then
+    Connection:=Factory.CreateClientConnection(ARemoteEndpoint, AConnectTimeoutMS)
+  else
+    Connection:=(Factory AS IRtmpCancelableTransportFactory).CreateClientConnectionCancelable(
+      ARemoteEndpoint, AConnectTimeoutMS, ACancellation);
   FillChar(Context, SizeOf(Context), 0);
   ContextValid:=False;
   Input:=nil;
   try
     PerformSChannelHandshake(Connection, Credential, False,
-      AOptions.ServerName, Context, ContextValid, Input, AConnectTimeoutMS);
+      AOptions.ServerName, Context, ContextValid, Input, AConnectTimeoutMS,
+      Deadline, ACancellation);
     VerifyNegotiatedVersion(Context, AOptions.MinimumVersion);
     Result:=TRtmpSChannelConnection.Create(Connection, Credential, Context,
       False, AOptions.ServerName, Input);
@@ -1198,6 +1226,20 @@ begin
     if Connection <> nil then
       Connection.Close;
   end;
+end;
+
+function TRtmpSChannelTransportFactory.CreateTlsClientConnection(
+  const ARemoteEndpoint: TRtmpSocketEndpoint; const AOptions: TRtmpTlsClientOptions;
+  AConnectTimeoutMS: Integer): IRtmpConnection;
+begin
+  Result:=ConnectSChannel(FNativeFactory, ARemoteEndpoint, AOptions, AConnectTimeoutMS, nil);
+end;
+
+function TRtmpControlSChannelFactory.CreateTlsClientConnectionCancelable(
+  const ARemoteEndpoint: TRtmpSocketEndpoint; const AOptions: TRtmpTlsClientOptions;
+  AConnectTimeoutMS: Integer; const ACancellation: IRtmpConnectCancellation): IRtmpConnection;
+begin
+  Result:=ConnectSChannel(FNativeFactory, ARemoteEndpoint, AOptions, AConnectTimeoutMS, ACancellation);
 end;
 
 function TRtmpSChannelTransportFactory.CreateTlsListener(

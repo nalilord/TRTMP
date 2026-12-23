@@ -59,6 +59,21 @@ Tools/check-code-style.sh
 Tools/check-unit-names.sh
 
 build_fpc_examples=(
+  Tests/MediaRouteLifetimeSmoke.pas
+  Tests/MediaBridgeSmoke.pas
+  Tests/RtpPacketSmoke.pas
+  Tests/RtpSessionSmoke.pas
+  Tests/DatagramSmoke.pas
+  Tests/RtspProtocolSmoke.pas
+  Examples/RtspRelayConsole.pas
+  Examples/RtspServerConsole.pas
+  Examples/RtpLoopbackConsole.pas
+  Tests/WebRtcSignalingSmoke.pas
+  Tests/WebRtcClientProbe.pas
+  Tests/WebRtcProviderProbe.pas
+  Tests/WebRtcLifetimeSmoke.pas
+  Tests/ControlCancellationSmoke.pas
+  Examples/WebRtcGatewayConsole.pas
   Examples/RtmpAmf0Smoke.pas
   Examples/RtmpFlvSmoke.pas
   Examples/RtmpCodecInteropProbe.pas
@@ -94,6 +109,12 @@ build_fpc_examples=(
 )
 
 runtime_local=(
+  ./Bin/linux/MediaRouteLifetimeSmoke
+  ./Bin/linux/MediaBridgeSmoke
+  ./Bin/linux/RtpPacketSmoke
+  ./Bin/linux/RtpSessionSmoke
+  ./Bin/linux/RtspProtocolSmoke
+  ./Bin/linux/WebRtcSignalingSmoke
   ./Bin/linux/RtmpAmf0Smoke
   ./Bin/linux/RtmpFlvSmoke
   ./Bin/linux/RtmpApiErgonomicsSmoke
@@ -105,6 +126,8 @@ runtime_local=(
 )
 
 runtime_socket=(
+  ./Bin/linux/ControlCancellationSmoke
+  ./Bin/linux/DatagramSmoke
   ./Bin/linux/RtmpClientSmoke
   ./Bin/linux/RtmpClientReconnectSmoke
   ./Bin/linux/RtmpClientRejectSmoke
@@ -131,6 +154,7 @@ done
 
 if [[ "$RUN_FFMPEG" -eq 1 ]]; then
   printf '== Optional FFmpeg builds ==\n'
+  ./build-fpc.sh Tests/AudioConverterSmoke.pas --with-ffmpeg
   ./build-fpc.sh Examples/RtmpDecoderSmoke.pas --with-ffmpeg
   ./build-fpc.sh Examples/RtmpEnhancedDecoderProbe.pas --with-ffmpeg
   ./build-fpc.sh Examples/RtmpEnhancedPreviewProbe.pas --with-ffmpeg
@@ -150,6 +174,7 @@ done
 if [[ "$RUN_FFMPEG" -eq 1 ]]; then
   printf 'RUN ./Bin/linux/RtmpDecoderSmoke\n'
   ./Bin/linux/RtmpDecoderSmoke
+  bash Tests/audio-converter-smoke.sh
 fi
 
 if [[ "$RUN_SOCKET_TESTS" -eq 1 ]]; then
@@ -174,6 +199,21 @@ fi
 
 if [[ "$RUN_DELPHI" -eq 1 ]]; then
   printf '== Delphi Win64 compile checks ==\n'
+  ./build-delphi.sh Tests/MediaRouteLifetimeSmoke.pas Win64
+  ./build-delphi.sh Tests/MediaBridgeSmoke.pas Win64
+  ./build-delphi.sh Tests/RtpPacketSmoke.pas Win64
+  ./build-delphi.sh Tests/RtpSessionSmoke.pas Win64
+  ./build-delphi.sh Tests/DatagramSmoke.pas Win64
+  ./build-delphi.sh Tests/RtspProtocolSmoke.pas Win64
+  ./build-delphi.sh Examples/RtspRelayConsole.pas Win64
+  ./build-delphi.sh Examples/RtspServerConsole.pas Win64
+  ./build-delphi.sh Examples/RtpLoopbackConsole.pas Win64
+  ./build-delphi.sh Tests/WebRtcSignalingSmoke.pas Win64
+  ./build-delphi.sh Tests/WebRtcClientProbe.pas Win64
+  ./build-delphi.sh Tests/WebRtcProviderProbe.pas Win64
+  ./build-delphi.sh Tests/WebRtcLifetimeSmoke.pas Win64
+  ./build-delphi.sh Tests/ControlCancellationSmoke.pas Win64
+  ./build-delphi.sh Examples/WebRtcGatewayConsole.pas Win64
   ./build-delphi.sh Examples/RtmpAmf0Smoke.pas Win64
   ./build-delphi.sh Examples/RtmpFlvSmoke.pas Win64
   ./build-delphi.sh Examples/RtmpCodecInteropProbe.pas Win64
@@ -195,6 +235,7 @@ if [[ "$RUN_DELPHI" -eq 1 ]]; then
   fi
   if [[ "$RUN_FFMPEG" -eq 1 ]]; then
     ./build-delphi.sh Examples/RtmpDecoderSmoke.pas Win64 --with-ffmpeg
+    ./build-delphi.sh Tests/AudioConverterSmoke.pas Win64 --with-ffmpeg
     ./build-delphi.sh Examples/RtmpEnhancedDecoderProbe.pas Win64 --with-ffmpeg
     ./build-delphi.sh Examples/RtmpEnhancedPreviewProbe.pas Win64 --with-ffmpeg
     ./build-delphi.sh Examples/RtmpPreviewCallbackConsole.pas Win64 --with-ffmpeg

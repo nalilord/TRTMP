@@ -5,6 +5,17 @@
 TRTMP is beyond concept stage. The repository contains a usable native RTMP
 ingest/relay stack with optional decode and preview layers on top.
 
+## Experimental streaming profiles
+
+Loopback checks on FPC Linux x64 and Delphi Win64 cover unicast
+[RTP over UDP](rtp-engine.md), the four [RTSP roles](rtsp.md) over TCP and
+UDP, and browser [WHIP and WHEP endpoints](webrtc-browser.md) and
+[clients](webrtc-clients.md) with an optional native WebRTC provider.
+The [Pion bridge](webrtc-pion.md) passed ICE restart on both targets.
+Linux tests also cover verified RTSPS interleaving, an RTP to RTMPS
+round trip, OBS publishing, forced TURN and a STUN mapping change. See the [test matrix](gateway-coverage.md)
+for scope and release gaps. The original RTMP build needs no WebRTC SDK.
+
 ## Proven Working
 
 - RTMP ingest from OBS

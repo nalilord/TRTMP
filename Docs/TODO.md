@@ -170,6 +170,51 @@ not considered substitutes for those eventual acceptance checks. See
 - [x] Add top-level BSD 2-Clause license.
 - [x] Refresh project status docs after protocol hardening and API ergonomics work.
 
+## RTP, RTSP and WebRTC
+
+Track the [receive and delivery plan](rtp-rtsp-webrtc-plan.md) separately
+from the RTMP release checks. The first demo connects a WHIP publisher to
+WHEP viewers while an existing RTMP relay continues running.
+
+- [x] 0. Evaluate WebRTC provider candidates on Win64 Delphi and Linux FPC.
+  - [x] Verify [browser media exchange](webrtc-provider-probe.md) on both targets.
+  - [x] Reject missing and incompatible libraries. Check [cancellation](gateway-coverage.md#cancellation) and resource counts.
+- [x] 1. Add [encoded media routing and both RTMP adapters](media-routing.md).
+- [x] 2. Implement the [RTP/RTCP engine](rtp-engine.md) with H.264 and Opus.
+- [x] 3. Accept WHIP publishers and serve WHEP viewers.
+  - [x] Run the [two-viewer browser loopback](webrtc-browser.md) on both targets.
+  - [x] Verify FFmpeg RTMP in both directions and WHEP counter-offers.
+  - [x] Exercise [OBS on Linux](webrtc-browser.md#obs-publisher-on-linux) with video-only and converted audio routes.
+- [x] 4. Add WHIP and WHEP clients, optional AAC/Opus conversion and recovery.
+  - [x] Verify [WHIP and WHEP client audio and video](webrtc-clients.md) on both targets.
+  - [x] Verify trickle ICE and overlapping candidate updates on both targets.
+  - [x] Verify forced TURN in a Linux namespace and reject incorrect credentials.
+  - [x] Exercise loss, pacing, duplicate suppression and consent expiry on Linux.
+  - [x] Replace expired sessions with bounded backoff in the route link.
+  - [x] Verify [Pion ICE restart](webrtc-pion.md) in both directions on both targets.
+  - [x] Verify STUN through static NAT and change the mapping during Pion delivery on Linux.
+  - [x] Verify the optional AAC and Opus bridge with browser and FFmpeg tone checks.
+- [x] 5. Receive and send standalone RTP over UDP with SDP and AAC support.
+  - [x] Run [FFmpeg UDP loopbacks](rtp-engine.md) for all three codecs over IPv4 and IPv6 on both targets.
+  - [x] Verify multiplexing and receiver feedback with an independent peer.
+- [x] 6. [Pull, serve, accept and push live RTSP](rtsp.md) over TCP and UDP.
+  - [x] Verify Linux TLS interleaving and client challenge handling.
+  - [x] Verify timeout cleanup, route authorization and UDP port reuse.
+  - [x] Verify the Win64 RTSPS server with Schannel.
+  - [ ] Check the Win64 RTSPS client and physical cameras separately.
+- [x] 7. Verify [cross-protocol interoperability, latency and resource limits](gateway-coverage.md).
+  - [x] Check RTSP to WHEP and WHIP to RTSP on both targets.
+  - [x] Pass RTP through a verified RTMPS loopback on Linux.
+  - [x] Exercise 100 browser viewer reconnects and publisher replacement on both targets.
+  - [x] Exercise signaling cancellation and forced TURN with Pion on Windows.
+  - [x] Run the ten-minute marker test and isolate a stalled viewer.
+
+### Gateway release checks
+
+- [ ] Resolve Win64 Pion handle growth and libdatachannel relay-only disconnects.
+- [ ] Test physical network handover, additional consent and cancellation cases.
+- [ ] Meet the proposed A/V skew target on every marker and qualify impaired networks.
+
 ## Later
 
 ### Platform-Specific / Twitch Compatibility
