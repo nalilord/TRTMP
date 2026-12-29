@@ -660,8 +660,10 @@ begin
 
     if FrameType = 1 then
     begin
-      if FHasKeyframe then
-        FSnapshot.KeyframeIntervalMS:=Integer(APacket.Timestamp - FLastKeyframeTimestamp);
+      if FHasKeyframe AND (APacket.Timestamp >= FLastKeyframeTimestamp) then
+        FSnapshot.KeyframeIntervalMS:=Integer(APacket.Timestamp - FLastKeyframeTimestamp)
+      else
+        FSnapshot.KeyframeIntervalMS:=0;
       FLastKeyframeTimestamp:=APacket.Timestamp;
       FHasKeyframe:=True;
     end;

@@ -90,7 +90,7 @@ type
   private
     FConnected: Boolean;
     FLocalEndpoint: TRtmpSocketEndpoint;
-    FCloseLock: TCriticalSection;
+    FCloseLock: SyncObjs.TCriticalSection;
     FRemoteEndpoint: TRtmpSocketEndpoint;
     FSocket: TRtmpSocketHandle;
   public
@@ -226,6 +226,17 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF MSWINDOWS}
+procedure AddSocket(ASocket: TRtmpSocketHandle; var ASet: TFDSet); inline;
+begin
+  {$IFDEF FPC}
+  FD_SET(ASocket, ASet);
+  {$ELSE}
+  _FD_SET(ASocket, ASet);
+  {$ENDIF}
+end;
+{$ENDIF}
+
 function WaitForSocket(ASocket: TRtmpSocketHandle; ARead, AWrite: Boolean;
   ATimeoutMS: Integer): Boolean;
 {$IFDEF MSWINDOWS}
@@ -247,17 +258,17 @@ begin
 
   if ARead then
   begin
-    _FD_SET(ASocket, ReadSet);
+    AddSocket(ASocket, ReadSet);
     ReadSetPtr:=@ReadSet;
   end;
 
   if AWrite then
   begin
-    _FD_SET(ASocket, WriteSet);
+    AddSocket(ASocket, WriteSet);
     WriteSetPtr:=@WriteSet;
     // Winsock reports a failed non-blocking connect (e.g. refused) only in the except set;
     // without it a refused connect waits for the full timeout. SO_ERROR then names the error.
-    _FD_SET(ASocket, ExceptSet);
+    AddSocket(ASocket, ExceptSet);
     ExceptSetPtr:=@ExceptSet;
   end;
 
@@ -444,7 +455,7 @@ begin
     RaiseSocketError('set non-blocking connect mode');
 
   {$IFDEF MSWINDOWS}
-  Result:=Winapi.Winsock2.connect(ASocket, SockAddrAny, SizeOf(SockAddr)) = 0;
+  Result:=connect(ASocket, SockAddrAny, SizeOf(SockAddr)) = 0;
   {$ELSE}
   Result:=fpconnect(ASocket, @SockAddr, SizeOf(SockAddr)) = 0;
   {$ENDIF}
@@ -488,7 +499,7 @@ constructor TRtmpNativeConnection.Create(ASocket: TRtmpSocketHandle;
   const ALocalEndpoint, ARemoteEndpoint: TRtmpSocketEndpoint);
 begin
   inherited Create;
-  FCloseLock:=TCriticalSection.Create;
+  FCloseLock:=SyncObjs.TCriticalSection.Create;
   FSocket:=ASocket;
   FLocalEndpoint:=ALocalEndpoint;
   FRemoteEndpoint:=ARemoteEndpoint;
@@ -529,7 +540,7 @@ begin
     if FSocket = RTMP_INVALID_SOCKET then
       Exit;
     {$IFDEF MSWINDOWS}
-    Winapi.Winsock2.shutdown(FSocket, SD_BOTH);
+    shutdown(FSocket, SD_BOTH);
     {$ELSE}
     fpshutdown(FSocket, 2);
     {$ENDIF}
@@ -589,7 +600,11 @@ begin
     Exit(0);
 
   {$IFDEF MSWINDOWS}
+  {$IFDEF FPC}
+  Result:=Winsock2.send(FSocket, ABuffer, ACount, 0);
+  {$ELSE}
   Result:=Winapi.Winsock2.send(FSocket, ABuffer, ACount, 0);
+  {$ENDIF}
   {$ELSE}
   Result:=fpsend(FSocket, @ABuffer, ACount, {$IFDEF LINUX}MSG_NOSIGNAL{$ELSE}0{$ENDIF});
   {$ENDIF}
@@ -634,7 +649,11 @@ begin
   FillChar(ClientAddr, SizeOf(ClientAddr), 0);
   ClientLen:=SizeOf(ClientAddr);
   {$IFDEF MSWINDOWS}
+  {$IFDEF FPC}
+  ClientSocket:=Winsock2.accept(FSocket, PSockAddr(@ClientAddr), @ClientLen);
+  {$ELSE}
   ClientSocket:=Winapi.Winsock2.accept(FSocket, PSockAddr(@ClientAddr), @ClientLen);
+  {$ENDIF}
   {$ELSE}
   ClientSocket:=fpaccept(FSocket, @ClientAddr, @ClientLen);
   {$ENDIF}
@@ -717,9 +736,9 @@ begin
     ConfigureListenerAddress(SocketHandle);
 
     {$IFDEF MSWINDOWS}
-    if Winapi.Winsock2.bind(SocketHandle, SockAddrAny, SizeOf(SockAddr)) <> 0 then
+    if bind(SocketHandle, SockAddrAny, SizeOf(SockAddr)) <> 0 then
       RaiseSocketError('bind');
-    if Winapi.Winsock2.listen(SocketHandle, ABacklog) <> 0 then
+    if listen(SocketHandle, ABacklog) <> 0 then
       RaiseSocketError('listen');
     {$ELSE}
     if fpbind(SocketHandle, @SockAddr, SizeOf(SockAddr)) <> 0 then

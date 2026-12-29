@@ -41,6 +41,7 @@ type
     function GetBootstrapSequenceNoLocked(AFallbackSequenceNo: UInt64): UInt64;
     function GetRetainedBytesLocked: UInt64;
     function GetRetainedPacketCountLocked: Integer;
+    function GetWindowDurationMSLocked: UInt32;
     function HasPacketWithSequenceNoLocked(ASequenceNo: UInt64): Boolean;
     function HasPinnedConfigLocked(const AConfigs: TRtmpPinnedTrackPackets): Boolean;
     procedure PinCodecConfig(const APacket: TRtmpPacket; AAudio: Boolean);
@@ -1046,6 +1047,22 @@ begin
   end;
 end;
 
+function TRtmpCircularBuffer.GetWindowDurationMSLocked: UInt32;
+var
+  First, Latest: TRtmpPacket;
+begin
+  Result:=0;
+  if FItems.Count < 2 then
+    Exit;
+
+  // A new publisher can start at zero while the previous session is still
+  // buffered. Statistics and age-based eviction must agree on this span.
+  First:=TRtmpPacket(FItems[0]);
+  Latest:=TRtmpPacket(FItems[FItems.Count - 1]);
+  if (First <> nil) AND (Latest <> nil) AND (Latest.Timestamp >= First.Timestamp) then
+    Result:=Latest.Timestamp - First.Timestamp;
+end;
+
 function TRtmpCircularBuffer.SnapshotStatsLocked: TRtmpBufferStats;
 var
   I: Integer;
@@ -1056,11 +1073,7 @@ begin
   Result.MaxPackets:=FMaxPackets;
   Result.MaxBytes:=FMaxBytes;
   Result.MaxDurationMS:=FMaxDurationMS;
-  if FItems.Count > 1 then
-    Result.WindowDurationMS:=TRtmpPacket(FItems[FItems.Count - 1]).Timestamp -
-      TRtmpPacket(FItems[0]).Timestamp
-  else
-    Result.WindowDurationMS:=0;
+  Result.WindowDurationMS:=GetWindowDurationMSLocked;
   Result.HasMetadata:=FLatestMetadata <> nil;
   Result.HasAudioConfig:=HasPinnedConfigLocked(FLatestAudioConfigs);
   Result.HasVideoConfig:=HasPinnedConfigLocked(FLatestVideoConfigs);
@@ -1088,8 +1101,6 @@ var
   TrimmedByPackets: Boolean;
   TrimmedByAge: Boolean;
   DueToPacketLimit: Boolean;
-  LatestPacket: TRtmpPacket;
-  WindowDurationMS: UInt32;
 begin
   TrimmedByBytes:=False;
   TrimmedByPackets:=False;
@@ -1108,16 +1119,7 @@ begin
 
     if (NOT DueToPacketLimit) AND (NOT DueToByteLimit) AND
       (FMaxDurationMS > 0) AND (FItems.Count > 1) then
-    begin
-      LatestPacket:=TRtmpPacket(FItems[FItems.Count - 1]);
-      OldPacket:=TRtmpPacket(FItems[0]);
-      if (LatestPacket <> nil) AND (OldPacket <> nil) AND
-        (LatestPacket.Timestamp >= OldPacket.Timestamp) then
-      begin
-        WindowDurationMS:=LatestPacket.Timestamp - OldPacket.Timestamp;
-        DueToAgeLimit:=WindowDurationMS > FMaxDurationMS;
-      end;
-    end;
+      DueToAgeLimit:=GetWindowDurationMSLocked > FMaxDurationMS;
 
     if DueToPacketLimit then
       TrimmedByPackets:=True

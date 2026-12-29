@@ -267,6 +267,12 @@ begin
   Result:=Length(FInputBuffer) - FInputStart;
 end;
 
+function AddTimestampDelta(ATimestamp, ADelta: UInt32): UInt32; inline;
+begin
+  // A compressed header may reuse the modular delta of an absolute clock reset.
+  Result:=UInt32((UInt64(ATimestamp) + UInt64(ADelta)) AND $FFFFFFFF);
+end;
+
 procedure TRtmpChunkReassembler.ResolveNewMessageHeader(AState: TRtmpChunkStreamState;
   const ABasicHeader: TRtmpChunkBasicHeader;
   const ARawHeader: TRtmpChunkMessageHeader; AExtendedTimestampForType3: UInt32;
@@ -293,7 +299,7 @@ begin
         AResolvedHeader:=AState.LastHeader;
         AResolvedHeader.HeaderFormat:=hfType1;
         AResolvedHeader.TimestampDelta:=ARawHeader.TimestampDelta;
-        AResolvedHeader.Timestamp:=AState.LastHeader.Timestamp + ARawHeader.TimestampDelta;
+        AResolvedHeader.Timestamp:=AddTimestampDelta(AState.LastHeader.Timestamp, ARawHeader.TimestampDelta);
         AResolvedHeader.MessageLength:=ARawHeader.MessageLength;
         AResolvedHeader.MessageTypeID:=ARawHeader.MessageTypeID;
         AResolvedHeader.HasExtendedTimestamp:=ARawHeader.HasExtendedTimestamp;
@@ -308,7 +314,7 @@ begin
         AResolvedHeader:=AState.LastHeader;
         AResolvedHeader.HeaderFormat:=hfType2;
         AResolvedHeader.TimestampDelta:=ARawHeader.TimestampDelta;
-        AResolvedHeader.Timestamp:=AState.LastHeader.Timestamp + ARawHeader.TimestampDelta;
+        AResolvedHeader.Timestamp:=AddTimestampDelta(AState.LastHeader.Timestamp, ARawHeader.TimestampDelta);
         AResolvedHeader.HasExtendedTimestamp:=ARawHeader.HasExtendedTimestamp;
       end;
     hfType3:
@@ -326,8 +332,7 @@ begin
           if AState.LastHeader.TimestampDelta <> 0 then
           begin
             AResolvedHeader.TimestampDelta:=AExtendedTimestampForType3;
-            AResolvedHeader.Timestamp:=AState.LastHeader.Timestamp +
-              AExtendedTimestampForType3;
+            AResolvedHeader.Timestamp:=AddTimestampDelta(AState.LastHeader.Timestamp, AExtendedTimestampForType3);
           end
           else
             AResolvedHeader.Timestamp:=AExtendedTimestampForType3;
@@ -337,7 +342,7 @@ begin
         begin
           NextDelta:=AState.LastHeader.TimestampDelta;
           AResolvedHeader.TimestampDelta:=NextDelta;
-          AResolvedHeader.Timestamp:=AState.LastHeader.Timestamp + NextDelta;
+          AResolvedHeader.Timestamp:=AddTimestampDelta(AState.LastHeader.Timestamp, NextDelta);
         end;
       end;
   else
@@ -509,8 +514,11 @@ begin
       State.LastHeader:=State.ActiveHeader;
       if State.LastHeaderValid then
       begin
+        // RTMP timestamps are unsigned 32-bit values. A new absolute time
+        // may go backwards on a publisher restart, including in checked builds.
         if State.LastHeader.TimestampDelta = 0 then
-          State.LastHeader.TimestampDelta:=State.ActiveHeader.Timestamp - PreviousTimestamp;
+          State.LastHeader.TimestampDelta:=UInt32((Int64(State.ActiveHeader.Timestamp) -
+            Int64(PreviousTimestamp)) AND $FFFFFFFF);
       end;
       State.LastHeaderValid:=True;
       State.ActivePayload:=nil;
