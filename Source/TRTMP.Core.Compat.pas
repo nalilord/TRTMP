@@ -19,6 +19,7 @@ type
   TRtmpTick = UInt64;
 
 function RtmpGetTickCount64: TRtmpTick;
+function RtmpLogBoolean(AValue: Boolean): string;
 procedure RtmpMaskFloatingPointExceptions;
 procedure RtmpSleepMS(AMilliseconds: Cardinal);
 
@@ -31,6 +32,16 @@ begin
   {$ELSE}
   Result:=SysUtils.GetTickCount64;
   {$ENDIF}
+end;
+
+function RtmpLogBoolean(AValue: Boolean): string;
+begin
+  // Concurrent listener and client startup must not lazily initialize
+  // the process-wide TrueBoolStrs and FalseBoolStrs in Free Pascal.
+  if AValue then
+    Result:='True'
+  else
+    Result:='False';
 end;
 
 procedure RtmpMaskFloatingPointExceptions;

@@ -644,7 +644,7 @@ begin
         [AMessage.ChunkStreamID, AMessage.MessageStreamID,
          MessageTypeName(AMessage.MessageType), AMessage.MessageTypeID,
          AMessage.Timestamp, AMessage.TimestampDelta, Length(AMessage.Payload),
-         BoolToStr(AMessage.HasExtendedTimestamp, True)]));
+         RtmpLogBoolean(AMessage.HasExtendedTimestamp)]));
 
   case AMessage.MessageType of
     mtAbort:

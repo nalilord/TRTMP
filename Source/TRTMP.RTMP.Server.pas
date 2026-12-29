@@ -630,7 +630,7 @@ begin
 
   Log(llInfo, 'server', Format('Server listening on %s:%d via %s tls=%s',
     [FConfig.BindAddress, FConfig.Port, TransportDescription,
-     BoolToStr(FConfig.Tls.Enabled, True)]));
+     RtmpLogBoolean(FConfig.Tls.Enabled)]));
 end;
 
 procedure TRtmpServer.ReleaseSessionSlot;

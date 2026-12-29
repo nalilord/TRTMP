@@ -42,7 +42,16 @@ var
   Connection: IRtmpConnection;
   Started: UInt64;
   I: Integer;
+  {$IFDEF FPC}
+  TrueCount, FalseCount: Integer;
+  {$ENDIF}
 begin
+  {$IFDEF FPC}
+  TrueCount:=Length(TrueBoolStrs);
+  FalseCount:=Length(FalseBoolStrs);
+  {$ENDIF}
+  Check((RtmpLogBoolean(True) = 'True') AND (RtmpLogBoolean(False) = 'False'),
+    'Unexpected Boolean log format');
   Config:=DefaultRtmpServerConfig;
   Config.BindAddress:='127.0.0.1';
   Config.Port:=StrToIntDef(ParamStr(1), 31936);
@@ -86,5 +95,9 @@ begin
   finally
     Server.Free;
   end;
+  {$IFDEF FPC}
+  Check((TrueCount = Length(TrueBoolStrs)) AND (FalseCount = Length(FalseBoolStrs)),
+    'Worker logging initialized process-wide Boolean strings');
+  {$ENDIF}
   Writeln('RtmpServerLifecycleTests: PASS (shutdown, restart, handshake and idle deadlines)');
 end.

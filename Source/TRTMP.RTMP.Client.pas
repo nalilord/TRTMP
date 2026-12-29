@@ -751,7 +751,7 @@ begin
   FClient.Log(llInfo, 'client',
     Format('Connecting to %s:%d app=%s stream=%s tls=%s',
       [ATarget.Endpoint.Address, ATarget.Endpoint.Port, ATarget.AppName,
-       ATarget.StreamKey, BoolToStr(ATarget.UseTLS, True)]));
+       ATarget.StreamKey, RtmpLogBoolean(ATarget.UseTLS)]));
 
   if ATarget.UseTLS then
   begin
@@ -768,7 +768,7 @@ begin
     FClient.Log(llInfo, 'client', Format(
       'TLS transport established via %s verifyPeer=%s serverName=%s minimum=%s',
       [TlsTransportFactory.TlsDescription,
-       BoolToStr(TlsOptions.VerifyPeer, True), TlsOptions.ServerName,
+       RtmpLogBoolean(TlsOptions.VerifyPeer), TlsOptions.ServerName,
        RtmpTlsVersionName(TlsOptions.MinimumVersion)]));
   end else
     FConnection:=FClient.TransportFactory.CreateClientConnection(
@@ -1844,8 +1844,8 @@ begin
       Format('Relay packet seq=%d type=%d inTs=%d outTs=%d size=%d keyframe=%s config=%s',
         [APacket.SequenceNo, Ord(APacket.MessageType), APacket.Timestamp,
          OutTimestamp, APacket.PayloadSize,
-         BoolToStr(APacket.HasFlag(pfIsKeyframe), True),
-         BoolToStr(APacket.HasFlag(pfIsCodecConfig), True)]));
+         RtmpLogBoolean(APacket.HasFlag(pfIsKeyframe)),
+         RtmpLogBoolean(APacket.HasFlag(pfIsCodecConfig))]));
 end;
 
 procedure TRtmpClientRelayThread.SendProtocolDefaults;
