@@ -214,6 +214,8 @@ if [[ "$RUN_DELPHI" -eq 1 ]]; then
   ./build-delphi.sh Tests/WebRtcLifetimeSmoke.pas Win64
   ./build-delphi.sh Tests/ControlCancellationSmoke.pas Win64
   ./build-delphi.sh Examples/WebRtcGatewayConsole.pas Win64
+  ./build-delphi.sh Examples/StreamDesk.dpr Win64
+  ./build-delphi.sh Tests/StreamDeskSmoke.dpr Win64 -DSTREAMDESK_TEST
   ./build-delphi.sh Examples/RtmpAmf0Smoke.pas Win64
   ./build-delphi.sh Examples/RtmpFlvSmoke.pas Win64
   ./build-delphi.sh Examples/RtmpCodecInteropProbe.pas Win64

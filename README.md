@@ -316,6 +316,7 @@ The optional renderer path expects locally supplied PasSFML sources at:
 - [RTP and RTCP Engine](Docs/rtp-engine.md)
 - [RTSP Live Streaming](Docs/rtsp.md)
 - [Gateway Test Results](Docs/gateway-coverage.md)
+- [Stream Desk for Delphi VCL](Docs/stream-desk.md)
 - [WebRTC Browser Loopback](Docs/webrtc-browser.md)
 - [WHIP and WHEP Clients](Docs/webrtc-clients.md)
 - [Optional Pion Provider and ICE Restart](Docs/webrtc-pion.md)

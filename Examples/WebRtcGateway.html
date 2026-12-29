@@ -19,6 +19,15 @@ video { display: block; width: 100%; background: black; aspect-ratio: 16/9; marg
 <output id="statusText">Idle</output>
 <script>
 const byId = id => document.getElementById(id);
+const route = /*route-config*/null;
+if (route) {
+  document.querySelector('h1').textContent = 'TRTMP / ' + route.path;
+  document.querySelector('p').textContent = route.publish
+    ? 'Publish the test pattern here. Open another tab to watch this route.'
+    : 'Start the external source, then watch this route.';
+  byId('publish').hidden = !route.publish;
+  byId('camera').hidden = true;
+}
 let active;
 async function stop() {
   const s = active;
@@ -110,14 +119,14 @@ async function start(publish, camera = false) {
         s.audio.createMediaStreamSource(new MediaStream([track])).connect(s.meter);
       }
     };
-    for (const kind of (camera && !cameraAudio ? ['video'] : ['audio','video']))
+    for (const kind of ((route ? !route.audio : camera && !cameraAudio) ? ['video'] : ['audio','video']))
       pc.addTransceiver(kind,{direction:'recvonly'});
   }
   await pc.setLocalDescription(await pc.createOffer());
   const trickle = new URLSearchParams(location.search).has('trickle');
   const body = trickle ? localSDP(pc).replace(/^a=(candidate:.*|end-of-candidates)\r\n/gm,'')
     : await gather(pc);
-  const reply = await fetch((publish ? '/whip/' : '/whep/') + (camera ? 'live/camera' : 'live/test'), {
+  const reply = await fetch((publish ? '/whip/' : '/whep/') + (route ? route.path : camera ? 'live/camera' : 'live/test'), {
     method:'POST', headers:{...s.headers, 'Content-Type':'application/sdp'}, body
   });
   const counter = !publish && reply.status === 406;

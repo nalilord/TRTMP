@@ -19,6 +19,8 @@ type
     VideoSuspended: Boolean;
     Bitrate: array[TMediaKind] of UInt32;
     RTT: array[TMediaKind] of Integer;
+    HaveLossReport: array[TMediaKind] of Boolean;
+    FractionLost: array[TMediaKind] of Byte;
     StopReason: TRtpStopReason;
     State: TWebRtcState;
     Incoming: array[TMediaKind] of TRtpReceiveStats;
@@ -401,6 +403,11 @@ begin
     for J:=0 to High(M[I].Reports) do
       if FFeedback[Kind] <> nil then
       begin
+        if M[I].Reports[J].SSRC = FSenders[Kind].SSRC then
+        begin
+          FStats.HaveLossReport[Kind]:=True;
+          FStats.FractionLost[Kind]:=M[I].Reports[J].FractionLost;
+        end;
         FFeedback[Kind].Report(NowMS, (NTP SHR 16) AND $FFFFFFFF, M[I].Reports[J]);
         FSenders[Kind].MaxBitrate:=FFeedback[Kind].Rate;
         FStats.Bitrate[Kind]:=FFeedback[Kind].Rate;
