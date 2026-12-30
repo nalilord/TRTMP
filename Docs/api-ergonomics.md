@@ -132,3 +132,15 @@ limits writes. Returning also requires transport cleanup and worker exit.
 `TRtmpServer.TransportFactory` and `TRtmpClient.TransportFactory` accept any
 implementation of `IRtmpTransportFactory`. This is the intended extension point
 for custom transports such as Indy-based sockets or test doubles.
+
+For a live publisher, set `Client.TransportFactory:=TRtmpPlatformTransportFactory.Create(64 * 1024, 0)`
+before starting the client to request a 64 KiB send buffer. The second
+argument requests a receive buffer. Both arguments are in bytes. Zero and
+the original parameterless constructor keep operating system defaults.
+Negative sizes fail immediately. The native TCP, Schannel and OpenSSL
+factories apply these requests to new connections and listeners.
+
+TCP can queue data after the application has handed it off. A smaller
+send buffer helps a lag policy see backpressure sooner. Account for the
+network's throughput and round trip time before setting a limit. The OS
+may adjust the requested size, and the peer can buffer independently.

@@ -90,6 +90,7 @@ build_fpc_examples=(
   Examples/RtmpAnalyzerEnhancedSmoke.pas
   Examples/RtmpClientSmoke.pas
   Tests/RtmpClientDrainSmoke.pas
+  Tests/RtmpTransportBufferSmoke.pas
   Examples/RtmpClientReconnectSmoke.pas
   Examples/RtmpClientRejectSmoke.pas
   Examples/RtmpClientTimestampSmoke.pas
@@ -128,6 +129,7 @@ runtime_local=(
 runtime_socket=(
   ./Bin/linux/ControlCancellationSmoke
   ./Bin/linux/DatagramSmoke
+  ./Bin/linux/RtmpTransportBufferSmoke
   ./Bin/linux/RtmpClientSmoke
   ./Bin/linux/RtmpClientReconnectSmoke
   ./Bin/linux/RtmpClientRejectSmoke
@@ -224,6 +226,7 @@ if [[ "$RUN_DELPHI" -eq 1 ]]; then
   ./build-delphi.sh Examples/RtmpApiErgonomicsSmoke.pas Win64
   ./build-delphi.sh Examples/RtmpClientSmoke.pas Win64
   ./build-delphi.sh Tests/RtmpClientDrainSmoke.pas Win64
+  ./build-delphi.sh Tests/RtmpTransportBufferSmoke.pas Win64
   ./build-delphi.sh Examples/RtmpExtendedTimestampSmoke.pas Win64
   ./build-delphi.sh Examples/RtmpDeliveryAccountingSmoke.pas Win64
   ./build-delphi.sh Examples/RtmpPlayReconnectSmoke.pas Win64

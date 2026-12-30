@@ -20,7 +20,8 @@ type
   private
     FNativeFactory: IRtmpTransportFactory;
   public
-    constructor Create;
+    constructor Create; overload;
+    constructor Create(ASendBufferBytes, AReceiveBufferBytes: Integer); overload;
     function CreateClientConnection(const ARemoteEndpoint: TRtmpSocketEndpoint;
       AConnectTimeoutMS: Integer): IRtmpConnection;
     function CreateClientConnectionCancelable(
@@ -45,12 +46,6 @@ type
 implementation
 
 {$IFDEF MSWINDOWS}
-
-constructor TRtmpOpenSSLTransportFactory.Create;
-begin
-  inherited Create;
-  FNativeFactory:=TRtmpNativeTransportFactory.Create;
-end;
 
 function TRtmpOpenSSLTransportFactory.CreateClientConnection(
   const ARemoteEndpoint: TRtmpSocketEndpoint;
@@ -944,12 +939,6 @@ begin
   Result:=(FListener <> nil) AND FListener.Listening;
 end;
 
-constructor TRtmpOpenSSLTransportFactory.Create;
-begin
-  inherited Create;
-  FNativeFactory:=TRtmpNativeTransportFactory.Create;
-end;
-
 function TRtmpOpenSSLTransportFactory.CreateClientConnection(
   const ARemoteEndpoint: TRtmpSocketEndpoint;
   AConnectTimeoutMS: Integer): IRtmpConnection;
@@ -1085,6 +1074,21 @@ begin
   Result:='system OpenSSL TLS transport';
 end;
 
+{$ENDIF}
+
+constructor TRtmpOpenSSLTransportFactory.Create;
+begin
+  inherited Create;
+  FNativeFactory:=TRtmpNativeTransportFactory.Create;
+end;
+
+constructor TRtmpOpenSSLTransportFactory.Create(ASendBufferBytes, AReceiveBufferBytes: Integer);
+begin
+  inherited Create;
+  FNativeFactory:=TRtmpNativeTransportFactory.Create(ASendBufferBytes, AReceiveBufferBytes);
+end;
+
+{$IFNDEF MSWINDOWS}
 initialization
   InitCriticalSection(GOpenSSLLock);
 

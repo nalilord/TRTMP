@@ -22,7 +22,13 @@ type
 
   TRtmpNativeTransportFactory = class(TInterfacedObject,
     IRtmpTransportFactory, IRtmpCancelableTransportFactory)
+  private
+    FSendBufferBytes: Integer;
+    FReceiveBufferBytes: Integer;
   public
+    constructor Create; overload;
+    // Socket requests in bytes, zero keeps the operating system default.
+    constructor Create(ASendBufferBytes, AReceiveBufferBytes: Integer); overload;
     function CreateClientConnection(const ARemoteEndpoint: TRtmpSocketEndpoint;
       AConnectTimeoutMS: Integer): IRtmpConnection;
     function CreateClientConnectionCancelable(
@@ -683,6 +689,39 @@ begin
   Result:=FListening;
 end;
 
+constructor TRtmpNativeTransportFactory.Create;
+begin
+  inherited Create;
+end;
+
+constructor TRtmpNativeTransportFactory.Create(ASendBufferBytes, AReceiveBufferBytes: Integer);
+begin
+  inherited Create;
+  if (ASendBufferBytes < 0) OR (AReceiveBufferBytes < 0) then
+    raise ERtmpTransportError.Create('Negative socket buffer size');
+  FSendBufferBytes:=ASendBufferBytes;
+  FReceiveBufferBytes:=AReceiveBufferBytes;
+end;
+
+procedure ConfigureSocketBuffers(ASocket: TRtmpSocketHandle; ASendBufferBytes, AReceiveBufferBytes: Integer);
+
+  procedure SetSize(AOption, ASize: Integer; const AName: string);
+  begin
+    if ASize = 0 then
+      Exit;
+    {$IFDEF MSWINDOWS}
+    if setsockopt(ASocket, SOL_SOCKET, AOption, @ASize, SizeOf(ASize)) <> 0 then
+    {$ELSE}
+    if fpsetsockopt(ASocket, SOL_SOCKET, AOption, @ASize, SizeOf(ASize)) <> 0 then
+    {$ENDIF}
+      RaiseSocketError(AName);
+  end;
+
+begin
+  SetSize(SO_SNDBUF, ASendBufferBytes, 'set TCP send buffer');
+  SetSize(SO_RCVBUF, AReceiveBufferBytes, 'set TCP receive buffer');
+end;
+
 function TRtmpNativeTransportFactory.CreateClientConnection(
   const ARemoteEndpoint: TRtmpSocketEndpoint; AConnectTimeoutMS: Integer): IRtmpConnection;
 begin
@@ -702,6 +741,7 @@ begin
   try
     if (ACancellation <> nil) AND ACancellation.IsCancelled then
       raise ERtmpTransportError.Create('Outbound TCP connect was cancelled');
+    ConfigureSocketBuffers(SocketHandle, FSendBufferBytes, FReceiveBufferBytes);
     if NOT ConnectSocketWithTimeout(SocketHandle, ARemoteEndpoint,
       AConnectTimeoutMS, ACancellation) then
       raise ERtmpTransportError.CreateFmt('Connect timeout to %s:%d',
@@ -733,6 +773,7 @@ begin
 
   SocketHandle:=CreateNativeSocket;
   try
+    ConfigureSocketBuffers(SocketHandle, FSendBufferBytes, FReceiveBufferBytes);
     ConfigureListenerAddress(SocketHandle);
 
     {$IFDEF MSWINDOWS}

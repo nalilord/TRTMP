@@ -19,7 +19,8 @@ type
   private
     FNativeFactory: IRtmpTransportFactory;
   public
-    constructor Create;
+    constructor Create; overload;
+    constructor Create(ASendBufferBytes, AReceiveBufferBytes: Integer); overload;
     function CreateClientConnection(const ARemoteEndpoint: TRtmpSocketEndpoint;
       AConnectTimeoutMS: Integer): IRtmpConnection;
     function CreateListener(const ABindEndpoint: TRtmpSocketEndpoint;
@@ -50,12 +51,6 @@ type
 implementation
 
 {$IFNDEF MSWINDOWS}
-
-constructor TRtmpSChannelTransportFactory.Create;
-begin
-  inherited Create;
-  FNativeFactory:=TRtmpNativeTransportFactory.Create;
-end;
 
 function TRtmpSChannelTransportFactory.CreateClientConnection(
   const ARemoteEndpoint: TRtmpSocketEndpoint;
@@ -1157,12 +1152,6 @@ begin
   Result:=(FListener <> nil) AND FListener.Listening;
 end;
 
-constructor TRtmpSChannelTransportFactory.Create;
-begin
-  inherited Create;
-  FNativeFactory:=TRtmpNativeTransportFactory.Create;
-end;
-
 function TRtmpSChannelTransportFactory.CreateClientConnection(
   const ARemoteEndpoint: TRtmpSocketEndpoint;
   AConnectTimeoutMS: Integer): IRtmpConnection;
@@ -1266,5 +1255,17 @@ begin
 end;
 
 {$ENDIF}
+
+constructor TRtmpSChannelTransportFactory.Create;
+begin
+  inherited Create;
+  FNativeFactory:=TRtmpNativeTransportFactory.Create;
+end;
+
+constructor TRtmpSChannelTransportFactory.Create(ASendBufferBytes, AReceiveBufferBytes: Integer);
+begin
+  inherited Create;
+  FNativeFactory:=TRtmpNativeTransportFactory.Create(ASendBufferBytes, AReceiveBufferBytes);
+end;
 
 end.
